@@ -406,19 +406,11 @@ class Build:
                   f'--x-buildtrees-root={self.cache / "vcpkg-buildtrees"}',
                   f'--x-packages-root={self.cache / "vcpkg-packages"}'], check_name)
 
-    def _find_host_protoc(self):
-        suffix = '.exe' if self.windows else ''
-        candidate = ROOT / 'vcpkg_installed' / self.triplet / 'tools/protobuf' / ('protoc' + suffix)
-        if candidate.is_file():
-            return candidate
-        return None
-
     def dependencies(self):
         self._prepare_vcpkg()
         keychain_src = self.cache / 'qtkeychain-source'
-        # Native x64 dependencies first (also supplies host protoc for ARM64 cross builds).
-        self._vcpkg_install(self.triplet, self.triplet, 'dependency-install')
         if not self.arm64_only:
+            self._vcpkg_install(self.triplet, self.triplet, 'dependency-install')
             args = [sys.executable, ROOT / 'scripts/build-keychain.py',
                     '--prefix', 'build-deps/install', '--build-dir', 'build-deps/qtkeychain',
                     '--source-dir', str(keychain_src), '--jobs', str(self.jobs)]
@@ -479,16 +471,19 @@ class Build:
                     str(ROOT / 'build-deps/install/bin'), test_env['PATH']])
             self.run(['ctest', '--test-dir', 'build-release', '--output-on-failure', '--output-junit',
                       self.out / f'ctest.{self.name}.xml'], 'native-ctest', env=test_env)
-            if self.windows or not self.mac_arm64:
-                self.run([ROOT / ('build-release/keychain_probe.exe' if self.windows
-                                  else 'build-release/keychain_probe')], 'native-keychain-vault', env=test_env)
+            ssh_session = bool(os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_CLIENT'))
+            probe_exe = ROOT / ('build-release/keychain_probe.exe' if self.windows
+                                else 'build-release/keychain_probe')
+            if not (self.mac_arm64 or ssh_session):
+                self.run([probe_exe], 'native-keychain-vault', env=test_env)
             else:
-                probe = subprocess.run([str(ROOT / 'build-release/keychain_probe')], cwd=ROOT, env=test_env,
+                probe = subprocess.run([str(probe_exe)], cwd=ROOT, env=test_env,
                                        timeout=30, capture_output=True, text=True)
+                if probe.returncode not in (0, 77):
+                    raise RuntimeError(f'keychain_probe failed ({probe.returncode}): {probe.stderr}')
                 self.record['checks'].append({'name': 'native-keychain-vault', 'exit_code': probe.returncode,
-                                              'note': 'optional-over-ssh' if probe.returncode != 0 else 'ok'})
+                                              'note': 'optional-over-ssh' if probe.returncode == 77 else 'ok'})
 
-        host_protoc = self._find_host_protoc()
         if self.all_arches or self.arm64_only:
             arm_prefix = (ROOT / 'build-deps/install-arm64').as_posix() + ';' + self.qt_arm64_root.as_posix()
             arm_args = ['cmake', '-S', '.', '-B', 'build-release-arm64', '-G', 'Ninja',
@@ -504,8 +499,6 @@ class Build:
                         f'-DVCPKG_OVERLAY_TRIPLETS={(ROOT / "packaging/triplets").as_posix()}',
                         f'-DVCPKG_INSTALLED_DIR={(ROOT / "vcpkg_installed_arm64").as_posix()}',
                         f'-DCMAKE_PREFIX_PATH={arm_prefix}']
-            if host_protoc:
-                arm_args.append(f'-DProtobuf_PROTOC_EXECUTABLE={host_protoc.as_posix()}')
             self.run(arm_args, 'configure-arm64', env=self.arm64_env)
             self.run(['cmake', '--build', 'build-release-arm64', '--parallel', self.jobs],
                      'cross-build-arm64', env=self.arm64_env)
@@ -521,8 +514,6 @@ class Build:
                           f'-DVCPKG_OVERLAY_TRIPLETS={ROOT / "packaging/triplets"}',
                           f'-DVCPKG_INSTALLED_DIR={ROOT / "vcpkg_installed_cross"}',
                           f'-DCMAKE_PREFIX_PATH={cross_prefix}']
-            if host_protoc:
-                cross_args.append(f'-DProtobuf_PROTOC_EXECUTABLE={host_protoc}')
             self.run(cross_args, 'configure-cross')
             self.run(['cmake', '--build', 'build-release-cross', '--parallel', self.jobs],
                      'cross-build')

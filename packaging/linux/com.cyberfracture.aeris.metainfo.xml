@@ -9,7 +9,7 @@
   <description><p>A native, offline viewer for authenticator exports. Importing replaces the collection; your phone remains the source of truth.</p></description>
   <launchable type="desktop-id">com.cyberfracture.aeris.desktop</launchable>
   <url type="homepage">https://cyberfracture.com</url>
-  <url type="bugtracker">https://github.com/Alex9001/Aeris/issues</url>
+  <url type="bugtracker">https://github.com/masterhej/Aeris/issues</url>
   <provides><binary>aeris</binary></provides>
   <content_rating type="oars-1.1"/>
 </component>

@@ -32,7 +32,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config g++ qt6-base-dev qtkeychain-qt6-dev qt6-wayland libssl-dev libsodium-dev libzip-dev libzxing-dev libprotobuf-dev protobuf-compiler libgl1-mesa-dev libfuse2t64 xvfb xauth weston ripgrep file
+          sudo apt-get install -y cmake ninja-build pkg-config g++ qt6-base-dev qtkeychain-qt6-dev qt6-wayland libssl-dev libsodium-dev libzip-dev libzxing-dev libgl1-mesa-dev libfuse2t64 xvfb xauth weston ripgrep file
       - uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26
         with:
           syft-version: ${{ env.SYFT_VERSION }}

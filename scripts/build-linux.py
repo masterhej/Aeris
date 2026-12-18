@@ -282,12 +282,7 @@ class LinuxBuilder:
         linuxdeploy = self.prepare_deploy_tools('arm64')
         sysroot = self.prepare_sysroot('arm64')
         binary, toolchain = self.prepare_vcpkg()
-        # Install host triplet first to provide x86_64 protoc, then arm64 target libraries.
-        self.vcpkg_install(binary, 'x64-linux-release', 'x64-linux-release', 'vcpkg-install-host')
         self.vcpkg_install(binary, 'arm64-linux-release', 'x64-linux-release', 'vcpkg-install-arm64')
-        host_protoc = ROOT / 'vcpkg_installed/x64-linux-release/tools/protobuf/protoc'
-        if not host_protoc.is_file():
-            raise RuntimeError(f'Host protoc missing: {host_protoc}')
         pc_libdir = ':'.join([
             str(sysroot / 'usr/lib/aarch64-linux-gnu/pkgconfig'),
             '/usr/lib/aarch64-linux-gnu/pkgconfig',
@@ -322,7 +317,6 @@ class LinuxBuilder:
                   f'-DVCPKG_OVERLAY_TRIPLETS={ROOT / "packaging/triplets"}',
                   f'-DVCPKG_INSTALLED_DIR={ROOT / "vcpkg_installed"}',
                   f'-DOPENSSL_ROOT_DIR={ROOT / "vcpkg_installed/arm64-linux-release"}',
-                  f'-DProtobuf_PROTOC_EXECUTABLE={host_protoc}',
                   '-DQt6_DIR=/usr/lib/aarch64-linux-gnu/cmake/Qt6',
                   '-DQT_HOST_PATH=/usr',
                   '-DQT_HOST_PATH_CMAKE_DIR=/usr/lib/x86_64-linux-gnu/cmake',

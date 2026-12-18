@@ -1,5 +1,5 @@
 #include "helpers.h"
-#include "migration.pb.h"
+#include "migration.h"
 #include <QBuffer>
 #include <QImageReader>
 #include <QMap>
@@ -41,7 +41,7 @@ QStringList qr(const QByteArray &data) {
     require(!links.isEmpty(), "No Google migration QR code found.");
     return links;
 }
-static migration::Batch batch(const QString &link) {
+static MigrationBatch batch(const QString &link) {
     QUrl url(link, QUrl::StrictMode);
     require(url.isValid() && url.scheme() == "otpauth-migration" && url.host() == "offline",
             "Malformed Google migration link.");
@@ -50,45 +50,44 @@ static migration::Batch batch(const QString &link) {
     require(values.size() == 1, "Migration link must contain one payload.");
     auto bytes = crypto::base64(values.first());
     require(bytes.size() <= 1024 * 1024, "Migration payload exceeds supported size.");
-    migration::Batch b;
-    require(b.ParseFromArray(bytes.constData(), int(bytes.size())), "Malformed Google migration payload.");
-    require(b.version() == 1, "Unsupported Google migration version.");
-    require(b.size() >= 1 && b.size() <= 100 && b.index() >= 0 && b.index() < b.size(),
+    auto b = parseMigrationBatch(bytes);
+    require(b.version == 1, "Unsupported Google migration version.");
+    require(b.size >= 1 && b.size <= 100 && b.index >= 0 && b.index < b.size,
             "Invalid Google batch metadata.");
     return b;
 }
-static void googleEntry(ImportResult &r, const migration::Account &a) {
-    auto label = QString::fromStdString(a.name());
-    auto issuer = QString::fromStdString(a.issuer());
-    if (a.type() != 2) {
+static void googleEntry(ImportResult &r, const MigrationAccount &a) {
+    auto label = a.name;
+    const auto &issuer = a.issuer;
+    if (a.type != 2) {
         r.unsupported.append({issuer + " / " + label,
-                              a.type() == 1 ? "HOTP (counter-based)" : "Unsupported Google token type"});
+                              a.type == 1 ? "HOTP (counter-based)" : "Unsupported Google token type"});
         return;
     }
-    require(a.algorithm() >= 1 && a.algorithm() <= 3, "Unsupported algorithm in Google account.");
-    require(a.digits() == 1 || a.digits() == 2, "Unsupported digits in Google account.");
-    if (label.startsWith(issuer + ':'))
+    require(a.algorithm >= 1 && a.algorithm <= 3, "Unsupported algorithm in Google account.");
+    require(a.digits == 1 || a.digits == 2, "Unsupported digits in Google account.");
+    if (!issuer.isEmpty() && label.startsWith(issuer + ':'))
         label = label.mid(issuer.size() + 1);
     const QStringList algorithms{"SHA1", "SHA256", "SHA512"};
-    r.entries.append(std::make_shared<Entry>(issuer, label, QByteArray::fromStdString(a.secret()),
-                                             algorithms.at(a.algorithm() - 1), a.digits() == 1 ? 6 : 8, 30));
+    r.entries.append(std::make_shared<Entry>(issuer, label, a.secret,
+                                             algorithms.at(a.algorithm - 1), a.digits == 1 ? 6 : 8, 30));
 }
 ImportResult google(const QStringList &links) {
     require(!links.isEmpty() && links.size() <= 100, "Invalid migration batch size.");
-    QMap<int, migration::Batch> batches;
+    QMap<int, MigrationBatch> batches;
     auto first = batch(links.first());
     for (const auto &link : links) {
         auto b = batch(link);
-        require(b.id() == first.id() && b.size() == first.size(),
+        require(b.id == first.id && b.size == first.size,
                 "Select only parts of the same Google export.");
-        require(!batches.contains(b.index()), "Duplicate Google export part.");
-        batches.insert(b.index(), std::move(b));
+        require(!batches.contains(b.index), "Duplicate Google export part.");
+        batches.insert(b.index, std::move(b));
     }
-    require(batches.size() == first.size(), "Incomplete Google export. Select every part together.");
+    require(batches.size() == first.size, "Incomplete Google export. Select every part together.");
     ImportResult r;
     r.source = "Google Authenticator";
     for (const auto &b : batches) {
-        for (const auto &a : b.accounts()) {
+        for (const auto &a : b.accounts) {
             require(r.entries.size() + r.unsupported.size() < Importer::MaxEntries, "Too many accounts.");
             googleEntry(r, a);
         }

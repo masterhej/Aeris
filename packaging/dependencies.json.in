@@ -2,7 +2,7 @@
   "Aeris": {
     "version": "@PROJECT_VERSION@",
     "license": "MIT",
-    "source": "https://github.com/Alex9001/Aeris"
+    "source": "https://github.com/masterhej/Aeris"
   },
   "Qt6": {
     "version": "@Qt6Core_VERSION@",
@@ -33,11 +33,6 @@
     "version": "@ZXing_VERSION@",
     "license": "Apache-2.0",
     "source": "https://github.com/zxing-cpp/zxing-cpp"
-  },
-  "protobuf": {
-    "version": "@Protobuf_VERSION@",
-    "license": "BSD-3-Clause",
-    "source": "https://github.com/protocolbuffers/protobuf"
   },
   "selfhst-icons": {
     "version": "2053b70b283ffed5f2cc1424d1e17d9c554a846d",

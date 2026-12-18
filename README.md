@@ -22,8 +22,8 @@
   <a href="#formats">Supported formats</a> ·
   <a href="docs/interface.md">Interface</a> ·
   <a href="#build-from-source">Build</a> ·
-  <a href="https://github.com/Alex9001/Aeris/releases">Releases</a> ·
-  <a href="https://github.com/Alex9001/Aeris/issues">Issues</a>
+  <a href="https://github.com/masterhej/Aeris/releases">Releases</a> ·
+  <a href="https://github.com/masterhej/Aeris/issues">Issues</a>
 </p>
 
 ![Aeris in Light theme and Compact layout, with a native titlebar and synthetic user@example.com accounts](docs/screenshots/light-compact.png)
@@ -52,19 +52,19 @@ Bring an authenticator export to your desktop and keep the code you need within 
 
 ## Download
 
-**[Aeris v1.0.4](https://github.com/Alex9001/Aeris/releases/tag/v1.0.4)** provides **Artix/Arch x86-64 pacman**, **Linux x86-64 and ARM64 AppImage**, **Windows x64 and ARM64 installer/portable ZIP**, and **universal macOS DMG** packages, with [checksums](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/SHA256SUMS), SPDX SBOMs and a source archive.
+**[Aeris v1.0.5](https://github.com/masterhej/Aeris/releases/tag/v1.0.5)** provides **Artix/Arch x86-64 pacman**, **Linux x86-64 and ARM64 AppImage**, **Windows x64 and ARM64 installer/portable ZIP**, and **universal macOS DMG** packages, with [checksums](https://github.com/masterhej/Aeris/releases/download/v1.0.5/SHA256SUMS), SPDX SBOMs and a source archive.
 
-**Artix / Arch Linux:** [download the native package](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/aeris-1.0.4-1-x86_64.pkg.tar.zst), then install it:
+**Artix / Arch Linux:** [download the native package](https://github.com/masterhej/Aeris/releases/download/v1.0.5/aeris-1.0.5-1-x86_64.pkg.tar.zst), then install it:
 
 ```sh
-sudo pacman -U ./aeris-1.0.4-1-x86_64.pkg.tar.zst
+sudo pacman -U ./aeris-1.0.5-1-x86_64.pkg.tar.zst
 ```
 
 Pacman installs any missing runtime libraries from the standard repositories. No compilation, build tools, AUR helper, or AppImage is required. Your existing KWallet can store Aeris credentials. Keep the system fully updated. It is a release download, not a package in the official repositories.
 
-[Download the Linux AppImage →](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/aeris_linux_amd64.AppImage) ([ARM64](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/aeris_linux_arm64.AppImage))
+[Download the Linux AppImage →](https://github.com/masterhej/Aeris/releases/download/v1.0.5/aeris_linux_amd64.AppImage) ([ARM64](https://github.com/masterhej/Aeris/releases/download/v1.0.5/aeris_linux_arm64.AppImage))
 
-Make it executable with `chmod +x aeris_linux_amd64.AppImage`, then open it. If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./aeris_linux_amd64.AppImage`. The baseline is Ubuntu 24.04 or compatible newer Linux systems; a working system keyring is required. Windows users can download the [x64 installer](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/aeris_windows_amd64-setup.exe) or [portable ZIP](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/aeris_windows_amd64.zip) (also for [ARM64](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/aeris_windows_arm64-setup.exe)) and launch `bin/aeris.exe` from the extracted ZIP. Mac users can download the [universal DMG](https://github.com/Alex9001/Aeris/releases/download/v1.0.4/aeris_macos_universal.dmg) for macOS 13 or newer. The Windows and Mac packages have no publisher signature, and the Mac package is not notarized.
+Make it executable with `chmod +x aeris_linux_amd64.AppImage`, then open it. If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./aeris_linux_amd64.AppImage`. The baseline is Ubuntu 24.04 or compatible newer Linux systems; a working system keyring is required. Windows users can download the [x64 installer](https://github.com/masterhej/Aeris/releases/download/v1.0.5/aeris_windows_amd64-setup.exe) or [portable ZIP](https://github.com/masterhej/Aeris/releases/download/v1.0.5/aeris_windows_amd64.zip) (also for [ARM64](https://github.com/masterhej/Aeris/releases/download/v1.0.5/aeris_windows_arm64-setup.exe)) and launch `bin/aeris.exe` from the extracted ZIP. Mac users can download the [universal DMG](https://github.com/masterhej/Aeris/releases/download/v1.0.5/aeris_macos_universal.dmg) for macOS 13 or newer. The Windows and Mac packages have no publisher signature, and the Mac package is not notarized.
 
 ## Quick start
 
@@ -132,20 +132,20 @@ Select every file in a Google multipart export together. Ordinary enrollment QR 
 
 ## Build from source
 
-C++20, CMake 3.24+, Ninja, Qt 6.4+ Widgets, OpenSSL 3, libsodium, libzip, ZXing-C++, protobuf-lite/protoc and QtKeychain for Qt 6 are required.
+C++20, CMake 3.24+, Ninja, Qt 6.4+ Widgets, OpenSSL 3, libsodium, libzip, ZXing-C++ and QtKeychain for Qt 6 are required.
 
 Ubuntu 24.04:
 
 ```sh
 sudo apt install cmake ninja-build pkg-config g++ qt6-base-dev qtkeychain-qt6-dev qt6-wayland \
-  libssl-dev libsodium-dev libzip-dev libzxing-dev libprotobuf-dev protobuf-compiler
+  libssl-dev libsodium-dev libzip-dev libzxing-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ./build/aeris
 ```
 
-On Arch/Artix, the library packages are `qt6-base qtkeychain-qt6 qt6-wayland openssl libsodium libzip zxing-cpp protobuf`. A working Secret Service or KWallet is required to save or reopen imported accounts; there is no plaintext key fallback. Unlock the keyring and select **Retry** if unavailable.
+On Arch/Artix, the library packages are `qt6-base qtkeychain-qt6 qt6-wayland openssl libsodium libzip zxing-cpp`. A working Secret Service or KWallet is required to save or reopen imported accounts; there is no plaintext key fallback. Unlock the keyring and select **Retry** if unavailable.
 
 For local Windows x64 and Intel macOS packages using verified BuildLab builders:
 
@@ -180,6 +180,6 @@ See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Bundle
 
 <p align="center">
   <a href="https://cyberfracture.com">CYBER FRACTURE</a> ·
-  <a href="https://github.com/Alex9001/Aeris">Source</a> ·
-  <a href="https://github.com/Alex9001/Aeris/releases">Releases</a>
+  <a href="https://github.com/masterhej/Aeris">Source</a> ·
+  <a href="https://github.com/masterhej/Aeris/releases">Releases</a>
 </p>

@@ -8,7 +8,6 @@ Qt 6 (Core, GUI, Widgets, Concurrent, DBus and platform plugins): LGPL-3.0-only
 or GPL-3.0-only or commercial. Aeris uses the LGPL option and dynamic linking.
 QtKeychain: BSD-3-Clause. OpenSSL 3: Apache-2.0.
 libsodium: ISC. libzip: BSD-3-Clause. ZXing-C++: Apache-2.0.
-Protocol Buffers (protobuf-lite): BSD-3-Clause.
 
 Full license texts, dependency versions and source locations accompany the
 packages under licenses/ and in the SPDX SBOM. Qt libraries may be replaced
@@ -19,7 +18,6 @@ OpenSSL: https://github.com/openssl/openssl
 libsodium: https://github.com/jedisct1/libsodium
 libzip: https://github.com/nih-at/libzip
 ZXing-C++: https://github.com/zxing-cpp/zxing-cpp
-protobuf: https://github.com/protocolbuffers/protobuf
 
 Transitive dependencies are enumerated in each package's SBOM and license
 bundle. Build tools and synthetic fixture generators are not app runtime

@@ -12,7 +12,7 @@ jobs:
       - name: Native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config g++ clang-18 clang-tidy-18 libclang-rt-18-dev qt6-base-dev qtkeychain-qt6-dev libssl-dev libsodium-dev libzip-dev libzxing-dev libprotobuf-dev protobuf-compiler python3-venv
+          sudo apt-get install -y cmake ninja-build pkg-config g++ clang-18 clang-tidy-18 libclang-rt-18-dev qt6-base-dev qtkeychain-qt6-dev libssl-dev libsodium-dev libzip-dev libzxing-dev python3-venv
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++-18

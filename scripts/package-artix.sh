@@ -38,7 +38,7 @@ podman run --rm --log-driver k8s-file --userns=keep-id --user 0 -v "$(realpath "
       case " $AERIS_REPOSITORIES " in *" $repository "*) ;; *) echo "Unexpected repository: $repository" >&2; exit 2;; esac
     done <<< "$configured"
     pacman -Syu --noconfirm --needed base-devel cmake ninja pkgconf qt6-base qtkeychain-qt6 \
-      openssl libsodium libzip zxing-cpp protobuf abseil-cpp
+      openssl libsodium libzip zxing-cpp
     builder=$(getent passwd "$AERIS_UID" | cut -d: -f1) || true
     if [[ -z "$builder" ]]; then
       useradd -m -u "$AERIS_UID" aeris-builder

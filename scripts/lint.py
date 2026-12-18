@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate every maintained C++ function; generated protobuf and dependencies excluded."""
+"""Gate every maintained C++ function; third-party dependencies excluded."""
 import argparse, concurrent.futures, json, subprocess, sys
 from pathlib import Path
 import lizard

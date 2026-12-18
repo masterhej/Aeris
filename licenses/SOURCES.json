@@ -6,7 +6,6 @@
   "libsodium-ISC.txt": "https://raw.githubusercontent.com/jedisct1/libsodium/1.0.22-RELEASE/LICENSE",
   "libzip-BSD.txt": "https://raw.githubusercontent.com/nih-at/libzip/v1.11.4/LICENSE",
   "ZXing-Apache.txt": "https://raw.githubusercontent.com/zxing-cpp/zxing-cpp/v3.2.1/LICENSE",
-  "protobuf-BSD.txt": "https://raw.githubusercontent.com/protocolbuffers/protobuf/v36.2/LICENSE",
   "selfhst-icons-CC-BY-4.0.txt": "https://raw.githubusercontent.com/selfhst/icons/2053b70b283ffed5f2cc1424d1e17d9c554a846d/LICENSE",
   "2fa-directory-LICENSE.md": "https://raw.githubusercontent.com/2factorauth/twofactorauth/92d901f308ed6adc07b2415377b011c7dd544b13/LICENSE.md",
   "2fa-directory-IMAGE-POLICY.md": "https://raw.githubusercontent.com/2factorauth/twofactorauth/92d901f308ed6adc07b2415377b011c7dd544b13/README.md"

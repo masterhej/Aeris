@@ -11,7 +11,7 @@ The first public release is built locally. Its verified binary targets are **Lin
 | macOS Intel + Apple silicon | One universal DMG | Native tests per slice; merge/audit every Mach-O; launch both slices and app from mounted DMG |
 | Artix x86-64 | Native `.pkg.tar.zst` and source PKGBUILD | Clean standard-repository build, installation, upgrade/removal, X11/Wayland and KWallet checks |
 
-Linux release baseline is Ubuntu 24.04; both Qt XCB and Wayland plugins are explicitly bundled. AppImages do not bundle the platform keyring daemon. Windows, macOS, and local Linux AppImage builds use pinned vcpkg dependencies (`protobuf 7.36.2`, `zxing-cpp 3.2.1`, `openssl 3.5.10`, `libsodium 1.0.22`, `libzip 1.11.4`) plus independently built QtKeychain 0.18.0 (with Qt 6.10.2 on Windows/macOS and Qt 6.4.2 on Ubuntu 24.04). On macOS, each native bundle is deployed before merging, with all non-system dylibs required to resolve inside the bundle. Ad-hoc signatures are applied for Apple silicon execution; packages have no publisher signing certificate or notarization.
+Linux release baseline is Ubuntu 24.04; both Qt XCB and Wayland plugins are explicitly bundled. AppImages do not bundle the platform keyring daemon. Windows, macOS, and local Linux AppImage builds use pinned vcpkg dependencies (`zxing-cpp 3.2.1`, `openssl 3.5.10`, `libsodium 1.0.22`, `libzip 1.11.4`) plus independently built QtKeychain 0.18.0 (with Qt 6.10.2 on Windows/macOS and Qt 6.4.2 on Ubuntu 24.04); Google Authenticator migration payloads are decoded by Aeris's built-in C++20 wire decoder with no Protobuf/Abseil dependency. On macOS, each native bundle is deployed before merging, with all non-system dylibs required to resolve inside the bundle. Ad-hoc signatures are applied for Apple silicon execution; packages have no publisher signing certificate or notarization.
 
 Actions are pinned by commit. vcpkg's baseline is pinned in `vcpkg.json`. linuxdeploy's continuous artifacts are accepted only with the pinned SHA-256; if upstream replaces them, the workflow intentionally fails until hashes are reviewed. Apt dependencies follow Ubuntu security updates. Full binary reproducibility is not claimed.
 
@@ -43,8 +43,7 @@ verified builder bases are not used for dependency installation. Syft 1.51.0 and
 portable NSIS 3.13 downloads are checked against pinned SHA-256 hashes.
 macOS also bootstraps pinned GNU m4/autoconf/automake/libtool and macro archives
 into the cache when the base image lacks vcpkg's autotools prerequisites.
-Native host tools use the target triplet, avoiding a duplicate protobuf build
-for macOS. The Mac triplet builds release dependencies only.
+The Mac triplet builds release dependencies only.
 The native driver defaults to two compiler jobs on Windows and one on the
 single-vCPU Mac builder.
 
@@ -78,7 +77,7 @@ scripts/package-artix.sh release-assets/aeris-v0.1.0-source.tar.gz \
   eea276924499f2b81166d650a645cc79906f3ac9fd3868d7dddc90586c83e4c7 release-assets
 ```
 
-The helper builds with `makepkg` in an isolated Artix base-devel container using only `system`, `world`, and `galaxy`; it does not install packages on the host. Logs, container identity, and package versions are retained under `build-artix/`. Compiler, CMake, Ninja and pkgconf are build requirements, not runtime requirements. The native executable uses Artix's shared libraries and the desktop's existing Secret Service/KWallet. The binary metadata constrains protobuf, Abseil and ZXing to their build-time upstream versions because their shared-library ABIs change between releases. Publish it only after a separate clean Artix installation test. Build records and SBOMs are separate from the Ubuntu AppImage's records. Rolling repository library ABI changes require a new package build; do not advertise untested Arch or ARM compatibility.
+The helper builds with `makepkg` in an isolated Artix base-devel container using only `system`, `world`, and `galaxy`; it does not install packages on the host. Logs, container identity, and package versions are retained under `build-artix/`. Compiler, CMake, Ninja and pkgconf are build requirements, not runtime requirements. The native executable uses Artix's shared libraries and the desktop's existing Secret Service/KWallet, with no `protobuf` or `abseil-cpp` dependency. The binary metadata requires `zxing-cpp>=` its build-time upstream version. Publish it only after a separate clean Artix installation test. Build records and SBOMs are separate from the Ubuntu AppImage's records. Rolling repository library ABI changes require a new package build; do not advertise untested Arch or ARM compatibility.
 
 For native publication, extract the package into `build-artix/package-root`, generate an SPDX SBOM with Syft, and supplement it using `scripts/complete-sbom.py --build build-artix/0.1.0/src/build`. Record the installed packages owning every library resolved by `ldd` in `build-artix/audit/runtime-library-packages.txt`. Capture each successful acceptance check as a boolean in `build-artix/audit/checks.json`, then run `python3 scripts/artix-release.py --output release-assets` after committing the packaging changes. This records external runtime libraries, the exact source/tag and packaging revisions, recipe hash, container identity and checks. Refresh release checksums and verify downloaded artifacts after upload. Preserve existing source/AppImage assets and their build records.
 

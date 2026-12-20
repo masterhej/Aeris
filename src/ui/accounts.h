@@ -1,62 +1,49 @@
 #pragma once
-#include "core/entry.h"
 #include "core/otp.h"
 #include "identity.h"
-#include <QAbstractListModel>
-#include <QPersistentModelIndex>
-#include <QSortFilterProxyModel>
-#include <QStyledItemDelegate>
+#include <nuski/core/signal.h>
+#include <optional>
+
 namespace aeris {
 enum class AccountLayout { List, Compact, Cards };
-class AccountModel final : public QAbstractListModel {
-    Q_OBJECT
-  public:
-    enum Roles {
-        Issuer = Qt::UserRole + 1,
-        Account,
-        CodeText,
-        Remaining,
-        Period,
-        Search,
-        IconColor,
-        IconLetters,
-        IconMark,
-        BrandIdentifier
-    };
-    explicit AccountModel(QObject *parent = nullptr, OtpEngine::Clock clock = {});
-    int rowCount(const QModelIndex &parent = {}) const override;
-    QVariant data(const QModelIndex &index, int role) const override;
-    void replace(Entries entries);
-    EntryPtr entry(int row) const;
-    Entries reordered(int row, int destination) const;
-    bool moveRows(const QModelIndex &sourceParent, int sourceRow, int count,
-                  const QModelIndex &destinationParent, int destinationChild) override;
 
-  private:
-    Entries entries_;
-    QList<AccountIdentity> identities_;
-    OtpEngine engine_;
-    bool canMove(int row, int destination) const;
-    QVariant staticData(const QModelIndex &index, int role) const;
-    QVariant otpData(const Entry &entry, int role) const;
+struct AccountMove {
+    int source, target; // Both are source-model rows. Target is the final row after removal.
+    bool operator==(const AccountMove &) const = default;
 };
-class AccountDelegate final : public QStyledItemDelegate {
+
+class AccountModel final {
   public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-    void paint(QPainter *painter, const QStyleOptionViewItem &option,
-               const QModelIndex &index) const override;
-    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override;
-    static QRect codeRect(const QRect &row);
-    void setLayout(AccountLayout layout);
-    void setCardWidth(int width);
-    AccountLayout layout() const;
-    void setFeedback(const QModelIndex &index, qreal progress);
-    QModelIndex feedbackIndex() const;
+    explicit AccountModel(OtpEngine::Clock clock = {});
+    void replace(Entries entries);
+    int rowCount() const;
+    EntryPtr entry(int row) const;
+    const AccountIdentity &identity(int row) const;
+    std::uint64_t entryId(int row) const;
+    Code code(int row) const;
+    void setFilter(std::string_view text);
+    int visibleCount() const;
+    int sourceRow(int visibleRow) const;
+    int visibleRow(int sourceRow) const;
+    int visibleRowForId(std::uint64_t id) const;
+    std::optional<AccountMove> mapVisibleReorder(int visSrc, int visDest) const;
+    Entries reordered(int source, int target) const;
+    bool moveRow(int source, int target);
+    nuski::Signal<> changed;
 
   private:
-    AccountLayout layout_ = AccountLayout::List;
-    QPersistentModelIndex copied_;
-    qreal progress_ = 0;
-    int cardWidth_ = 280;
+    struct Row {
+        std::uint64_t id;
+        AccountIdentity identity;
+        std::string folded;
+    };
+    Entries entries_;
+    std::vector<Row> rows_;
+    std::vector<int> visibleToSource_;
+    std::string filter_;
+    OtpEngine engine_;
+    std::uint64_t nextId_ = 1;
+    void refilter();
+    bool canMove(int source, int target) const;
 };
 } // namespace aeris

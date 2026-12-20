@@ -1,12 +1,14 @@
 #pragma once
-#include <QColor>
-#include <QString>
+#include <nuski/core/theme.h>
+#include <string>
+#include <string_view>
+
 namespace aeris {
 struct AccountIdentity {
-    QString letters;
-    QColor color;
-    quint8 mark;
-    QString brand;
+    std::string letters;
+    nuski::Color color;
+    std::uint8_t mark;
+    std::string brand;
 };
-AccountIdentity accountIdentity(const QString &issuer, const QString &account);
+AccountIdentity accountIdentity(std::string_view issuer, std::string_view account);
 } // namespace aeris

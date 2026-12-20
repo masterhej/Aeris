@@ -1,220 +1,356 @@
 #include "account_view.h"
-#include <QApplication>
-#include <QKeyEvent>
-#include <QMouseEvent>
-#include <QPainter>
-#include <QScrollBar>
+#include <algorithm>
+#include <cmath>
+
 namespace aeris {
-AccountView::AccountView(QWidget *parent) : QListView(parent), delegate_(new AccountDelegate(this)) {
-    setObjectName("accounts");
-    setItemDelegate(delegate_);
-    setFrameShape(QFrame::NoFrame);
-    setUniformItemSizes(true);
-    setSelectionMode(QAbstractItemView::SingleSelection);
-    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    setMouseTracking(true);
-    scrollTimer_.setInterval(40);
-    connect(&scrollTimer_, &QTimer::timeout, this, &AccountView::scrollDrag);
-    animation_.setDuration(1100);
-    animation_.setStartValue(0.0);
-    animation_.setEndValue(1.0);
-    connect(&animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
-        delegate_->setFeedback(copied_, v.toReal());
-        viewport()->update(visualRect(copied_));
-    });
-    connect(&animation_, &QVariantAnimation::finished, this, &AccountView::clearFeedback);
+using namespace nuski::ui;
+using nuski::WeakRef;
+
+AccountView::AccountView(AccountModel &model) : model_(model) {
+    semanticId = "accounts";
+    accessibleName = "Accounts";
+    role = SemanticRole::List;
+    sensitiveData = true;
+    states.focusable = true;
+    overlayScrollbar = true;
+    flexGrow = 1;
+    keep(model_.changed.connect([this] { modelChanged(); }));
 }
-void AccountView::clearFeedback() {
-    animation_.stop();
-    auto rect = visualRect(copied_);
-    copied_ = QModelIndex{};
-    delegate_->setFeedback({}, 0);
-    viewport()->update(rect);
-}
-void AccountView::animateCopy(const QModelIndex &index) {
-    clearFeedback();
-    copied_ = index;
-    delegate_->setFeedback(index, 0);
-    animation_.start();
-}
-bool AccountView::copyFeedbackActive() const {
-    return copied_.isValid() && animation_.state() == QAbstractAnimation::Running;
-}
-AccountLayout AccountView::accountLayout() const {
-    return delegate_->layout();
-}
-void AccountView::setAccountLayout(AccountLayout layout) {
+
+AccountView::~AccountView() {
+    detachLifetime();
     cancelDrag();
     clearFeedback();
-    delegate_->setLayout(layout);
-    const bool cards = layout == AccountLayout::Cards;
-    setViewMode(cards ? QListView::IconMode : QListView::ListMode);
-    setFlow(cards ? QListView::LeftToRight : QListView::TopToBottom);
-    setMovement(QListView::Static);
-    setWrapping(cards);
-    setResizeMode(QListView::Adjust);
-    setSpacing(0);
-    updateGrid();
-    doItemsLayout();
 }
-void AccountView::updateGrid() {
-    if (updatingGrid_)
+
+void AccountView::requestFrame() {
+    if (auto ctx = contextPtr(); ctx && ctx->window)
+        ctx->window->requestFrame();
+}
+
+void AccountView::modelChanged() {
+    onCancel();
+    if (copiedId_ && model_.visibleRowForId(copiedId_) < 0)
+        clearFeedback();
+    arrange(bounds);
+    requestFrame();
+    if (selectedId_)
+        setCurrentRow(model_.visibleRowForId(selectedId_));
+}
+
+void AccountView::setCurrentRow(int row) {
+    if (row < 0 || row >= model_.visibleCount())
+        row = -1;
+    auto id = model_.entryId(model_.sourceRow(row));
+    if (current_ == row && selectedId_ == id)
         return;
-    if (accountLayout() != AccountLayout::Cards) {
-        if (gridSize().isValid())
-            setGridSize({});
-        return;
-    }
-    const int reserve = verticalScrollBar()->isVisible() ? 0 : verticalScrollBar()->sizeHint().width();
-    const int width = qMax(1, viewport()->width() - reserve);
-    const int columns = qMax(1, width / 270);
-    // Leave a rounding pixel: QListView wraps an item that exactly meets the
-    // viewport's right edge, otherwise a two-column grid can collapse to one.
-    const int cellWidth = qMax(1, (width - 2) / columns);
-    QStyleOptionViewItem option;
-    option.initFrom(this);
-    const int height = delegate_->sizeHint(option, {}).height();
-    const QSize target{cellWidth, height};
-    if (gridSize() == target)
-        return;
-    updatingGrid_ = true;
-    delegate_->setCardWidth(cellWidth);
-    setGridSize(target);
-    updatingGrid_ = false;
+    current_ = row;
+    selectedId_ = id;
+    requestFrame();
+    selectionChanged.emit(row);
 }
-void AccountView::resizeEvent(QResizeEvent *event) {
-    QListView::resizeEvent(event);
-    updateGrid();
+
+void AccountView::setAccountLayout(AccountLayout layout) {
+    onCancel();
+    clearFeedback();
+    layout_ = layout;
+    arrange(bounds);
+    scrollToRow(current_);
+    requestFrame();
 }
-void AccountView::updateGeometries() {
-    QListView::updateGeometries();
-    updateGrid();
-}
+
 void AccountView::setReorderingEnabled(bool enabled) {
-    reorderingEnabled_ = enabled;
+    reordering_ = enabled;
     if (!enabled)
         cancelDrag();
 }
-void AccountView::mousePressEvent(QMouseEvent *event) {
-    cancelDrag();
-    suppressRelease_ = false;
-    if (reorderingEnabled_ && event->button() == Qt::LeftButton) {
-        pressed_ = indexAt(event->position().toPoint());
-        pressPosition_ = event->position().toPoint();
+
+static void cancelTimer(WeakRef<UiContext> context, nuski::EventLoop::TimerId &timer) {
+    if (timer) {
+        context.invoke([id = std::exchange(timer, 0)](UiContext &ctx) {
+            if (ctx.loop)
+                ctx.loop->cancelTimer(id);
+        });
     }
-    QListView::mousePressEvent(event);
 }
-void AccountView::mouseMoveEvent(QMouseEvent *event) {
-    dragPosition_ = event->position().toPoint();
-    if (pressed_.isValid() && event->buttons().testFlag(Qt::LeftButton)) {
-        if (!dragging_ &&
-            (dragPosition_ - pressPosition_).manhattanLength() >= QApplication::startDragDistance()) {
-            dragging_ = true;
-            suppressRelease_ = true;
-            clearFeedback();
-            scrollTimer_.start();
-        }
-    }
-    if (dragging_) {
-        viewport()->setCursor(Qt::ClosedHandCursor);
-        updateInsertion();
-        event->accept();
+
+void AccountView::clearFeedback() {
+    cancelTimer(feedbackContext_, feedbackTimer_);
+    animation_.invoke([this](Animator &anim) { anim.cancel(nodeId()); });
+    animation_ = {};
+    copiedId_ = 0;
+    progress_ = 0;
+    requestFrame();
+}
+
+void AccountView::animateCopy(int row) {
+    constexpr int duration = 1100;
+    clearFeedback();
+    const auto id = model_.entryId(model_.sourceRow(row));
+    auto *ctx = contextPtr();
+    if (!ctx || !id)
+        return;
+    if (ctx->reducedMotion && ctx->loop) {
+        copiedId_ = id;
+        progress_ = 1.f;
+        feedbackContext_ = WeakRef<UiContext>(*ctx);
+        feedbackTimer_ = ctx->loop->addTimer(duration, false, [self = WeakRef<AccountView>(*this), id] {
+            self.invoke([id](AccountView &view) {
+                view.feedbackTimer_ = 0;
+                if (view.copiedId_ == id)
+                    view.clearFeedback();
+            });
+        });
+        requestFrame();
         return;
     }
-    viewport()->setCursor(indexAt(dragPosition_).isValid() ? Qt::PointingHandCursor : Qt::ArrowCursor);
-    QListView::mouseMoveEvent(event);
-}
-void AccountView::mouseReleaseEvent(QMouseEvent *event) {
-    const auto source = QModelIndex(pressed_);
-    const bool moving = dragging_ && event->button() == Qt::LeftButton &&
-                        viewport()->rect().contains(event->position().toPoint());
-    const int destination = insertionAt(event->position().toPoint());
-    const bool suppressed = suppressRelease_;
-    cancelDrag();
-    if (moving && source.isValid() && destination != source.row() && destination != source.row() + 1)
-        emit moveRequested(source, destination);
-    if (suppressed) {
-        setState(QAbstractItemView::NoState);
-        event->accept();
+    auto *anim = ctx->animator();
+    if (!anim)
         return;
+    animation_ = WeakRef<Animator>(*anim);
+    copiedId_ = id;
+    anim->tween(
+        WeakRef<Widget>(*this), nodeId(), 0, 1, duration, Easing::Linear,
+        [this](float p) {
+            progress_ = p;
+            requestFrame();
+        },
+        [this] {
+            copiedId_ = 0;
+            requestFrame();
+        });
+}
+
+void AccountView::updateLineHeight() {
+    if (auto *ctx = contextPtr()) {
+        const auto m = ctx->font().metrics();
+        lineHeight_ =
+            m.units_per_em ? std::ceil(14.f * (m.ascent - m.descent + m.line_gap) / m.units_per_em) : 18.f;
     }
-    QListView::mouseReleaseEvent(event);
 }
-void AccountView::cancelDrag() {
-    scrollTimer_.stop();
-    dragging_ = false;
-    pressed_ = QModelIndex{};
-    insertion_ = -1;
-    viewport()->unsetCursor();
-    viewport()->update();
+
+SizeF AccountView::measure(float width, float height) {
+    updateLineHeight();
+    return ScrollArea::measure(width, height);
 }
-void AccountView::keyPressEvent(QKeyEvent *event) {
-    if (dragging_ && event->key() == Qt::Key_Escape) {
-        cancelDrag();
-        event->accept();
+
+void AccountView::arrange(RectF box) {
+    updateLineHeight();
+    ScrollArea::arrange(box);
+}
+
+int AccountView::columnCount(float width) const {
+    if (layout_ != AccountLayout::Cards || !std::isfinite(width))
+        return 1;
+    return std::max(1, int((width - gutter) / 270));
+}
+int AccountView::columns() const {
+    return columnCount(bounds.width);
+}
+
+float AccountView::rowHeight() const {
+    if (layout_ == AccountLayout::Cards)
+        return std::max(144.f, 2 * lineHeight_ + 104);
+    return std::max(layout_ == AccountLayout::Compact ? 54.f : 74.f, 2 * lineHeight_ + 18);
+}
+
+float AccountView::contentHeight(float width, float) {
+    const int cols = columnCount(width);
+    return ((model_.visibleCount() + cols - 1) / cols) * rowHeight();
+}
+
+RectF AccountView::rowRect(int row) const {
+    if (row < 0 || row >= model_.visibleCount())
+        return {};
+    const int cols = columns();
+    const float w = std::max(1.f, bounds.width - gutter) / cols;
+    const float h = rowHeight();
+    return {bounds.x + (row % cols) * w, bounds.y + (row / cols) * h - offset(), w, h};
+}
+
+void AccountView::scrollToRow(int row) {
+    auto r = rowRect(row);
+    if (r.empty())
         return;
-    }
-    if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
-        event->modifiers() == Qt::NoModifier && currentIndex().isValid() && state() != EditingState) {
-        emit activated(currentIndex());
-        event->accept();
-        return;
-    }
-    QListView::keyPressEvent(event);
+    if (r.y < bounds.y)
+        scrollTo(offset() + r.y - bounds.y);
+    else if (r.bottom() > bounds.bottom())
+        scrollTo(offset() + r.bottom() - bounds.bottom());
+    requestFrame();
 }
-void AccountView::focusOutEvent(QFocusEvent *event) {
-    cancelDrag();
-    QListView::focusOutEvent(event);
-}
-int AccountView::insertionAt(QPoint position) const {
-    if (!model() || model()->rowCount() == 0)
+
+int AccountView::indexAt(float x, float y) const {
+    if (!contains(bounds, x, y) || x >= bounds.right() - gutter)
         return -1;
-    const auto target = indexAt(position);
-    if (!target.isValid())
-        return position.y() < visualRect(model()->index(0, 0)).top() ? 0 : model()->rowCount();
-    const auto rect = visualRect(target);
-    const bool after = accountLayout() == AccountLayout::Cards ? position.x() >= rect.center().x()
-                                                               : position.y() >= rect.center().y();
-    return target.row() + int(after);
+    const int cols = columns();
+    const int col = std::min(cols - 1, int((x - bounds.x) * cols / (bounds.width - gutter)));
+    const int row = int((y - bounds.y + offset()) / rowHeight()) * cols + col;
+    return row < model_.visibleCount() ? row : -1;
 }
-void AccountView::updateInsertion() {
-    if (!pressed_.isValid()) {
-        cancelDrag();
+
+int AccountView::insertionAt(float x, float y) const {
+    if (!contains(bounds, x, y))
+        return -1;
+    int row = indexAt(std::min(x, bounds.right() - gutter - .01f), y);
+    if (row < 0)
+        return model_.visibleCount();
+    auto r = rowRect(row);
+    bool after = layout_ == AccountLayout::Cards ? x >= r.x + r.width / 2 : y >= r.y + r.height / 2;
+    return row + int(after);
+}
+
+void AccountView::cancelDrag() {
+    cancelTimer(timerContext_, timer_);
+    pressed_ = insertion_ = -1;
+    dragging_ = false;
+    requestFrame();
+}
+
+void AccountView::onCancel() {
+    ScrollArea::onCancel();
+    hover_ = -1;
+    cancelDrag();
+}
+
+void AccountView::onFocus(bool focused) {
+    if (focused)
+        requestFrame();
+    else
+        onCancel();
+}
+
+void AccountView::scheduleScroll(UiContext &ctx) {
+    if (!ctx.loop)
         return;
-    }
-    insertion_ = insertionAt(dragPosition_);
-    viewport()->update();
+    timerContext_ = WeakRef<UiContext>(ctx);
+    // One-shot callbacks cannot leave a repeating timer behind if the context disappears.
+    timer_ = ctx.loop->addTimer(40, false, [self = WeakRef<AccountView>(*this)] {
+        self.invoke([](AccountView &view) { view.scrollDrag(); });
+    });
 }
+
 void AccountView::scrollDrag() {
-    if (!dragging_ || !isEnabled()) {
+    timer_ = 0;
+    if (!dragging_ || !interactive()) {
         cancelDrag();
         return;
     }
-    const int edge = 28;
-    int step = 0;
-    if (dragPosition_.y() < edge)
+    float step = 0;
+    if (pointer_.y < bounds.y + 28)
         step = -16;
-    else if (dragPosition_.y() >= viewport()->height() - edge)
+    else if (pointer_.y >= bounds.bottom() - 28)
         step = 16;
-    verticalScrollBar()->setValue(verticalScrollBar()->value() + step);
-    updateInsertion();
-}
-void AccountView::paintEvent(QPaintEvent *event) {
-    QListView::paintEvent(event);
-    if (!dragging_ || insertion_ < 0 || !model())
-        return;
-    const bool atEnd = insertion_ == model()->rowCount();
-    const auto target = model()->index(atEnd ? insertion_ - 1 : insertion_, 0);
-    const auto rect = visualRect(target).adjusted(1, 1, -1, -1);
-    QPainter painter(viewport());
-    painter.setPen(QPen(palette().color(QPalette::Highlight), 3));
-    if (accountLayout() == AccountLayout::Cards) {
-        const int x = atEnd ? rect.right() : rect.left();
-        painter.drawLine(x, rect.top() + 5, x, rect.bottom() - 5);
-    } else {
-        const int y = atEnd ? rect.bottom() : rect.top();
-        painter.drawLine(rect.left() + 5, y, rect.right() - 5, y);
+    if (scrollTo(offset() + step)) {
+        insertion_ = insertionAt(pointer_.x, pointer_.y);
+        requestFrame();
     }
+    timerContext_.invoke([this](UiContext &ctx) { scheduleScroll(ctx); });
+}
+
+void AccountView::startDrag(UiContext &ctx) {
+    clearFeedback();
+    dragging_ = true;
+    scheduleScroll(ctx);
+}
+
+bool AccountView::onMove(const PointerMoveEvent &e, UiContext &ctx) {
+    if (tracking_)
+        return ScrollArea::onMove(e, ctx);
+    auto old = std::exchange(hover_, indexAt(e.x, e.y));
+    if (pressed_ < 0)
+        return old != hover_;
+    pointer_ = {e.x, e.y};
+    if (!dragging_ && std::hypot(e.x - start_.x, e.y - start_.y) >= 8) {
+        if (!reordering_) {
+            cancelDrag();
+            return true;
+        }
+        startDrag(ctx);
+    }
+    if (dragging_)
+        insertion_ = insertionAt(e.x, e.y);
+    return true;
+}
+
+void AccountView::release(float x, float y) {
+    const int src = pressed_, dest = insertionAt(x, y);
+    const bool dragged = dragging_;
+    cancelDrag();
+    if (src < 0 || dest < 0)
+        return;
+    if (dragged) {
+        if (model_.mapVisibleReorder(src, dest))
+            moveRequested.emit(src, dest);
+    } else if (indexAt(x, y) == src && std::hypot(x - start_.x, y - start_.y) < 8) {
+        activated.emit(src);
+    }
+}
+
+bool AccountView::onPointer(const PointerButtonEvent &e, UiContext &ctx) {
+    if (ScrollArea::onPointer(e, ctx))
+        return true;
+    if (e.button != MouseButton::Left)
+        return false;
+    if (!e.pressed) {
+        if (pressed_ < 0)
+            return false;
+        release(e.x, e.y);
+        return true;
+    }
+    cancelDrag();
+    pressed_ = indexAt(e.x, e.y);
+    if (pressed_ < 0)
+        return false;
+    start_ = {e.x, e.y};
+    setCurrentRow(pressed_);
+    return true;
+}
+
+static int navigation(Key key, int row, int cols, int count) {
+    switch (key) {
+    case Key::Home:
+        return 0;
+    case Key::End:
+        return count - 1;
+    case Key::Left:
+        return row - 1;
+    case Key::Right:
+        return row + 1;
+    case Key::Up:
+        return row - cols;
+    case Key::Down:
+        return row < 0 ? 0 : row + cols;
+    default:
+        return -1;
+    }
+}
+
+bool AccountView::onKey(const KeyEvent &e, UiContext &ctx) {
+    if (!e.pressed || e.mods)
+        return false;
+    if (e.key == Key::Escape && pressed_ >= 0) {
+        onCancel();
+        return true;
+    }
+    if (pressed_ >= 0)
+        return false;
+    // Nuski maps both Enter keys to Return.
+    if (e.key == Key::Return && current_ >= 0) {
+        activated.emit(current_);
+        return true;
+    }
+    int next = navigation(e.key, current_, columns(), model_.visibleCount());
+    if (next < 0 || next >= model_.visibleCount())
+        return ScrollArea::onKey(e, ctx);
+    scrollToRow(next);
+    setCurrentRow(next);
+    return true;
+}
+
+nuski::window::CursorShape AccountView::cursorShape() const {
+    using nuski::window::CursorShape;
+    if (dragging_)
+        return CursorShape::Grabbing;
+    return hover_ >= 0 ? CursorShape::Pointer : CursorShape::Default;
 }
 } // namespace aeris

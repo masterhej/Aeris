@@ -1,19 +1,40 @@
 #pragma once
-#include <QHash>
-#include <QJsonArray>
-#include <QPixmap>
-#include <QString>
+#include <filesystem>
+#include <memory>
+#include <nuski/core/json.h>
+#include <nuski/gfx/image.h>
+#include <unordered_map>
+
 namespace aeris {
-QString normalizedBrandName(const QString &name);
+std::string normalizedBrandName(std::string_view name);
+
 class BrandCatalog {
   public:
-    explicit BrandCatalog(const QJsonArray &icons);
-    QString match(const QString &issuer) const;
+    explicit BrandCatalog(const nuski::core::JsonValue::Array &icons = {});
+    std::string match(std::string_view issuer) const;
 
   private:
-    QHash<QString, QString> names_;
-    void add(const QString &name, const QString &id);
+    void add(std::string_view name, const std::string &id);
+    std::unordered_map<std::string, std::string> names_;
 };
-QString brandIdentifier(const QString &issuer, bool steam = false);
-QPixmap brandPixmap(const QString &identifier, int size, qreal scale);
+
+using BrandImage = std::shared_ptr<const nuski::gfx::Image>;
+
+// UI-thread cache. A caller may hold a decoded image across eviction.
+class BrandStore {
+  public:
+    explicit BrandStore(const std::filesystem::path &path);
+    ~BrandStore();
+    std::string match(std::string_view issuer) const;
+    BrandImage image(std::string_view id, int size, double scale);
+    std::size_t cachedBytes() const;
+    static constexpr std::size_t capacity = 8 * 1024 * 1024;
+
+  private:
+    struct Data;
+    std::unique_ptr<Data> data_;
+};
+
+std::string brandIdentifier(std::string_view issuer, bool steam = false);
+BrandImage brandImage(std::string_view id, int size, double scale);
 } // namespace aeris

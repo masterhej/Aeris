@@ -129,7 +129,7 @@ add_library(aeris_import STATIC
   src/import/migration.cpp
 )
 target_include_directories(aeris_import PUBLIC src)
-target_link_libraries(aeris_import PUBLIC aeris_core Nuski::core Nuski::gfx Nuski::canvas ${ZIP_TARGET} ZXing::ZXing)
+target_link_libraries(aeris_import PUBLIC aeris_core Nuski::core Nuski::gfx ${ZIP_TARGET} ZXing::ZXing)
 
 # Layer 3: Encrypted vault, atomic disk files, native OS keyring, appearance preferences
 set(AERIS_STORAGE_SOURCES
@@ -147,10 +147,6 @@ if(APPLE)
   target_link_libraries(aeris_storage PRIVATE "-framework Security" "-framework CoreFoundation")
 elseif(WIN32)
   target_link_libraries(aeris_storage PRIVATE advapi32)
-elseif(UNIX)
-  if(TARGET Nuski::a11y)
-    target_link_libraries(aeris_storage PRIVATE Nuski::a11y)
-  endif()
 endif()
 
 # Layer 4a: Nuski UI components (themes, identity, brand store, icons, clipboard, model, AccountView)
@@ -183,7 +179,7 @@ add_library(aeris_ui STATIC
   "${AERIS_ASSETS_CPP}"
 )
 target_include_directories(aeris_ui PUBLIC src "${AERIS_GEN_DIR}")
-target_link_libraries(aeris_ui PUBLIC aeris_ui_core aeris_import aeris_storage Nuski::gpu)
+target_link_libraries(aeris_ui PUBLIC aeris_ui_core aeris_import aeris_storage Nuski::gpu Nuski::desktop)
 
 # Main desktop executable
 add_executable(aeris WIN32 MACOSX_BUNDLE src/main.cpp)
@@ -234,7 +230,7 @@ if(BUILD_TESTING)
   set_tests_properties(import PROPERTIES TIMEOUT 60)
 
   add_executable(test_storage tests/test_storage.cpp)
-  target_link_libraries(test_storage PRIVATE aeris_storage)
+  target_link_libraries(test_storage PRIVATE aeris_storage aeris_import)
   add_test(NAME storage COMMAND test_storage)
   set_tests_properties(storage PROPERTIES TIMEOUT 60)
 

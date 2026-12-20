@@ -1,82 +1,104 @@
 #include "core/error.h"
 #include "storage/vault.h"
-#include <QCoreApplication>
-#include <QEventLoop>
-#include <QFutureWatcher>
-#include <QTemporaryDir>
-#include <QUuid>
-#include <QtConcurrent>
+#include <algorithm>
 #include <cstdio>
+#include <exception>
+#include <nuski/core/fs.h>
+#include <thread>
+
 using namespace aeris;
-static void worker(const std::function<void()> &operation) {
-    QThreadPool pool;
-    QFutureWatcher<void> watcher;
-    QEventLoop loop;
-    QObject::connect(&watcher, &QFutureWatcher<void>::finished, &loop, &QEventLoop::quit);
-    auto future = QtConcurrent::run(&pool, operation);
-    watcher.setFuture(future);
-    loop.exec();
-    future.waitForFinished();
+namespace fs = std::filesystem;
+
+template <class F> static void worker(F operation) {
+    std::exception_ptr failure;
+    std::thread thread([&] {
+        try {
+            operation();
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+    thread.join();
+    if (failure)
+        std::rethrow_exception(failure);
 }
+
+struct TempDir {
+    fs::path path = fs::temp_directory_path() / ("aeris-probe-" + nuski::core::uuidV4());
+    TempDir() {
+        require(fs::create_directory(path), "Could not create synthetic vault directory.");
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
 static void vaultRoundTrip() {
-    QTemporaryDir directory;
-    require(directory.isValid(), "Could not create synthetic vault directory.");
-    auto store = std::make_shared<VaultStore>(std::make_shared<SystemCredentials>(),
-                                              std::make_shared<DiskFiles>(directory.path()));
-    Entries entries{std::make_shared<Entry>("Synthetic A", "test", "first test key"),
-                    std::make_shared<Entry>("Synthetic B", "test", "second test key")};
+    TempDir dir;
+    VaultStore store(std::make_shared<SystemCredentials>(), std::make_shared<DiskFiles>(dir.path));
+    Entries entries{std::make_shared<Entry>("Synthetic A", "test", toBytes("first test key")),
+                    std::make_shared<Entry>("Synthetic B", "test", toBytes("second test key"))};
     try {
-        worker([&] { store->replace(entries); });
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
+            worker([&] { store.replace(entries); });
             worker([&] {
-                require(store->load().entries.first()->issuer == entries.first()->issuer,
+                auto loaded = store.load().entries;
+                require(loaded.size() == entries.size() && loaded.front()->issuer == entries.front()->issuer,
                         "Stored order mismatch.");
             });
-            entries.move(0, 1);
-            worker([&] { store->replace(entries); });
+            std::swap(entries[0], entries[1]);
         }
-        worker([&] {
-            require(store->load().entries.first()->issuer == entries.first()->issuer,
-                    "Reordered vault mismatch.");
-        });
-        worker([&] { store->clear(); });
+        worker([&] { store.clear(); });
     } catch (...) {
-        worker([&] { store->clear(); });
+        try {
+            worker([&] { store.clear(); });
+        } catch (...) {
+        }
         throw;
     }
     std::puts("Synthetic vault import/load/reorder/delete passed across fresh worker threads.");
 }
-int main(int argc, char **argv) {
-#ifdef Q_OS_MACOS
-    // QtKeychain delivers Apple backend completions on the main dispatch queue.
-    qputenv("QT_EVENT_DISPATCHER_CORE_FOUNDATION", "1");
-#endif
-    QCoreApplication app(argc, argv);
-    app.setApplicationName("aeris-keychain-test");
-    const bool unavailable = app.arguments().contains("--expect-unavailable");
-    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+static bool keyRoundTrip(bool unavailable) {
+    auto id = nuski::core::uuidV4();
+    auto key = secret(crypto::random(32));
     SystemCredentials keys;
     try {
-        auto key = secret(crypto::random(32));
-        worker([&] { keys.write(id, key->bytes()); });
-        std::puts("Worker write completed.");
+        worker([&] { keys.write(id, key->view()); });
+    } catch (const Error &error) {
+        if (unavailable && error.kind() == ErrorKind::Storage) {
+            std::puts("Unavailable keyring rejected the write.");
+            return false;
+        }
+        throw;
+    }
+    try {
         worker([&] { require(keys.read(id)->bytes() == key->bytes(), "Keychain read mismatch."); });
+    } catch (...) {
         worker([&] { keys.remove(id); });
+        throw;
+    }
+    worker([&] { keys.remove(id); });
+    std::puts("Keychain write/read/delete passed.");
+    return true;
+}
+
+int main(int argc, char **argv) {
+    bool unavailable =
+        std::find(argv + 1, argv + argc, std::string_view("--expect-unavailable")) != argv + argc;
+    try {
+        if (!keyRoundTrip(unavailable))
+            return 0;
         if (unavailable)
             return 1;
-        std::puts("Keychain write/read/delete passed.");
         vaultRoundTrip();
         return 0;
-    } catch (...) {
-        try {
-            worker([&] { keys.remove(id); });
-        } catch (...) {
-        }
-        if (unavailable) {
-            std::puts("Unavailable keyring rejected; insecure fallback disabled.");
-            return 0;
-        }
-        std::puts("System keyring unavailable; native round trip not verified.");
-        return 77;
+    } catch (const Error &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return !unavailable && error.kind() == ErrorKind::Storage ? 77 : 1;
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
     }
 }

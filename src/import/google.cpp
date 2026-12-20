@@ -17,7 +17,6 @@ using JsonArray = JsonValue::Array;
 #include <ZXing/Result.h>
 #endif
 #include <map>
-#include <nuski/canvas/codecs.h>
 #include <nuski/core/url.h>
 #include <nuski/gfx/image.h>
 #include <ranges>
@@ -34,7 +33,7 @@ nuski::gfx::Image screenshot(ByteView data) {
     if (magic.starts_with("\x89PNG"))
         image = nuski::gfx::decodePng(data);
     else if (magic.starts_with("\xff\xd8\xff"))
-        image = nuski::canvas::decodeJpeg(data);
+        image = nuski::gfx::decodeJpeg(data);
     else
         throw Error("Only PNG/JPEG migration screenshots are supported.");
     require(image.has_value(), "Unable to decode image.");

@@ -1,78 +1,133 @@
+#include <nuski/core/json.h>
+
+// Provide the names expected by helpers.h for Nuski versions with nested JSON types.
+namespace nuski::core {
+using JsonObject = JsonValue::Object;
+using JsonArray = JsonValue::Array;
+} // namespace nuski::core
+
+#include "core/utf8.h"
 #include "helpers.h"
-#include <QFile>
-#include <QImageReader>
+#include <fstream>
+#include <ranges>
+#include <set>
+
 namespace aeris {
-static bool isImage(const QByteArray &data) {
-    return data.startsWith("\x89PNG") || data.startsWith("\xff\xd8\xff");
+namespace {
+constexpr std::size_t MaxBatch = 64 * 1024 * 1024;
+
+std::string_view trimmed(ByteView bytes) {
+    return utf8::trimAscii(utf8::stripBom(utf8::trimAscii(asStringView(bytes))));
 }
-static ImportResult one(const QByteArray &bytes, const ImportOptions &options) {
-    auto data = bytes.trimmed();
-    if (data.startsWith("\xef\xbb\xbf"))
-        data = data.mid(3);
-    if (data.startsWith('{') || data.startsWith('['))
-        return imports::jsonImport(imports::json(data), options);
-    if (bytes.startsWith("PK\x03\x04"))
+
+ImportResult one(ByteView bytes, const ImportOptions &options) {
+    const auto data = trimmed(bytes);
+    if (data.starts_with('{') || data.starts_with('['))
+        return imports::jsonImport(imports::json(asBytes(data)), options);
+    if (asStringView(bytes).starts_with("PK\x03\x04"))
         return imports::raivoZip(bytes, options);
-    if (data.startsWith("otpauth://"))
-        return imports::text(data);
-    if (data.startsWith("folder,") || data.startsWith("\"folder\""))
-        return imports::csv(data);
-    require(!data.startsWith("-----BEGIN PGP"), "PGP-encrypted andOTP exports are outside this release.");
+    if (data.starts_with("otpauth://") || data.starts_with("steam://"))
+        return imports::text(asBytes(data));
+    if (data.starts_with("folder,") || data.starts_with("\"folder\""))
+        return imports::csv(asBytes(data));
+    require(!data.starts_with("-----BEGIN PGP"), "PGP-encrypted andOTP exports are outside this release.");
     return imports::andOtp(bytes, options);
 }
-ImportResult Importer::parse(const QVector<ImportFile> &files, const ImportOptions &options) {
-    require(!files.isEmpty() && files.size() <= 100, "Select between 1 and 100 export files.");
-    QStringList links;
-    qsizetype total = 0;
+
+void collectLinks(std::vector<std::string> &links, const ImportFile &file, bool single) {
+    const auto raw = asStringView(file.data);
+    if (file.image || raw.starts_with("\x89PNG") || raw.starts_with("\xff\xd8\xff")) {
+        for (auto &link : imports::qr(file.data))
+            links.push_back(std::move(link));
+        return;
+    }
+    auto data = trimmed(file.data);
+    constexpr std::string_view prefix = "otpauth-migration://";
+    if (!utf8::equalsIgnoreCaseAscii(data.substr(0, prefix.size()), prefix)) {
+        require(single, "Multiple files are supported only for Google migration batches.");
+        return;
+    }
+    require(utf8::isValid(data), "Export is not valid UTF-8.");
+    for (auto line : data | std::views::split('\n')) {
+        auto link = utf8::trimAscii(std::string_view(line.begin(), line.end()));
+        if (!link.empty()) {
+            require(links.size() < 100, "Invalid migration batch size.");
+            links.emplace_back(link);
+        }
+    }
+}
+
+[[noreturn]] void noSupportedAccounts(const ImportResult &result) {
+    std::set<std::string_view> seen;
+    std::string reasons;
+    for (const auto &entry : result.unsupported) {
+        if (!seen.insert(entry.reason).second)
+            continue;
+        if (!reasons.empty())
+            reasons += "; ";
+        reasons += entry.reason;
+    }
+    throw Error("The export contains no supported accounts. Existing accounts have been kept. " + reasons);
+}
+
+struct LoadedFiles {
+    std::vector<ImportFile> files;
+    ~LoadedFiles() {
+        for (auto &file : files)
+            wipe(file.data);
+    }
+};
+
+void readFile(const std::filesystem::path &path, Bytes &data, std::size_t &total) {
+    std::ifstream input(path, std::ios::in | std::ios::binary | std::ios::ate);
+    require(input.is_open(), "Unable to open export file.");
+    const std::streamoff size = input.tellg();
+    require(size >= 0, "Unable to read export within limits.");
+    require(size <= static_cast<std::streamoff>(Importer::MaxFile), "Export exceeds the 16 MiB limit.");
+    total += static_cast<std::size_t>(size);
+    require(total <= MaxBatch, "Selected files exceed 64 MiB.");
+    data.resize(static_cast<std::size_t>(size));
+    input.seekg(0);
+    if (size)
+        input.read(reinterpret_cast<char *>(data.data()), size);
+    require(input.good() && input.peek() == std::char_traits<char>::eof() && !input.bad(),
+            "Unable to read export within limits.");
+}
+} // namespace
+
+ImportResult Importer::parse(std::span<const ImportFile> files, const ImportOptions &options) {
+    require(!files.empty() && files.size() <= 100, "Select between 1 and 100 export files.");
+    std::vector<std::string> links;
+    std::size_t total = 0;
     for (const auto &file : files) {
         require(file.data.size() <= MaxFile, "Export exceeds the 16 MiB limit.");
         total += file.data.size();
-        require(total <= 64 * 1024 * 1024, "Selected files exceed 64 MiB.");
-        if (file.image || isImage(file.data)) {
-            links.append(imports::qr(file.data));
-            continue;
-        }
-        if (file.data.trimmed().startsWith("otpauth-migration://")) {
-            for (const auto &line : QString::fromUtf8(file.data).split('\n', Qt::SkipEmptyParts))
-                links.append(line.trimmed());
-        } else
-            require(files.size() == 1, "Multiple files are supported only for Google migration batches.");
+        require(total <= MaxBatch, "Selected files exceed 64 MiB.");
+        collectLinks(links, file, files.size() == 1);
     }
-    auto r = links.isEmpty() ? one(files.first().data, options) : imports::google(links);
-    if (r.entries.isEmpty()) {
-        QStringList reasons;
-        for (const auto &entry : r.unsupported)
-            reasons.append(entry.reason);
-        reasons.removeDuplicates();
-        throw Error("The export contains no supported accounts. Existing accounts have been kept. " +
-                    reasons.join("; "));
-    }
-    return r;
+    auto result = links.empty() ? one(files.front().data, options) : imports::google(links);
+    if (result.entries.empty())
+        noSupportedAccounts(result);
+    return result;
 }
-ImportResult Importer::read(const QStringList &paths, const ImportOptions &options) {
+
+ImportResult Importer::read(const std::vector<std::filesystem::path> &paths, const ImportOptions &options) {
     require(paths.size() <= 100, "Too many export files.");
-    QVector<ImportFile> files;
-    qsizetype total = 0;
+    LoadedFiles loaded;
+    loaded.files.reserve(paths.size());
+    std::size_t total = 0;
+    for (const auto &path : paths)
+        readFile(path, loaded.files.emplace_back().data, total);
+    return parse(loaded.files, options);
+}
+
+ImportResult Importer::readPaths(const std::vector<std::string> &paths, const ImportOptions &options) {
+    require(paths.size() <= 100, "Too many export files.");
+    std::vector<std::filesystem::path> native;
     for (const auto &path : paths) {
-        QFile file(path);
-        require(file.open(QIODevice::ReadOnly), "Unable to open export file.");
-        require(file.size() <= MaxFile, "Export exceeds the 16 MiB limit.");
-        auto data = file.read(MaxFile + 1);
-        total += data.size();
-        require(file.error() == QFileDevice::NoError && data.size() <= MaxFile,
-                "Unable to read export within limits.");
-        require(total <= 64 * 1024 * 1024, "Selected files exceed 64 MiB.");
-        files.append({std::move(data), false});
+        require(utf8::isValid(path) && path.find('\0') == path.npos, "Unable to open export file.");
+        native.emplace_back(std::u8string(path.begin(), path.end()));
     }
-    try {
-        auto result = parse(files, options);
-        for (auto &f : files)
-            wipe(f.data);
-        return result;
-    } catch (...) {
-        for (auto &f : files)
-            wipe(f.data);
-        throw;
-    }
+    return read(native, options);
 }
 } // namespace aeris

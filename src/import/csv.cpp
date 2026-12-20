@@ -1,26 +1,38 @@
+#include <nuski/core/json.h>
+
+// Provide the names expected by helpers.h for Nuski versions with nested JSON types.
+namespace nuski::core {
+using JsonObject = JsonValue::Object;
+using JsonArray = JsonValue::Array;
+} // namespace nuski::core
+
+#include "core/utf8.h"
 #include "helpers.h"
-#include <QStringDecoder>
+
 namespace aeris::imports {
+using Row = std::vector<std::string>;
+
 struct CsvReader {
-    QVector<QStringList> rows;
-    QStringList row;
-    QString field;
+    std::vector<Row> rows;
+    Row row;
+    std::string field;
     bool quoted = false;
     bool closed = false;
     void finishField() {
-        row.append(field);
+        require(row.size() < 11, "Malformed CSV row.");
+        row.push_back(std::move(field));
         field.clear();
         closed = false;
     }
     void finishRow() {
-        if (row.isEmpty() && field.isEmpty() && !closed)
+        if (row.empty() && field.empty() && !closed)
             return;
         finishField();
-        rows.append(row);
+        rows.push_back(std::move(row));
         row.clear();
         require(rows.size() <= Importer::MaxEntries + 1, "Too many CSV accounts.");
     }
-    void character(QChar c) {
+    void character(char c) {
         require(!closed || c == ',' || c == '\n' || c == '\r', "Malformed CSV quoting.");
         if (c == ',')
             finishField();
@@ -29,13 +41,13 @@ struct CsvReader {
         else if (c == '\r')
             return;
         else if (c == '"') {
-            require(field.isEmpty(), "Malformed CSV quote.");
+            require(field.empty(), "Malformed CSV quote.");
             quoted = true;
         } else
             field += c;
     }
-    void parse(const QString &s) {
-        for (qsizetype i = 0; i < s.size(); ++i) {
+    void parse(std::string_view s) {
+        for (std::size_t i = 0; i < s.size(); ++i) {
             auto c = s.at(i);
             if (!quoted) {
                 character(c);
@@ -54,49 +66,53 @@ struct CsvReader {
             }
         }
         require(!quoted, "Unterminated CSV field.");
-        if (!field.isEmpty() || !row.isEmpty() || closed)
-            finishRow();
+        finishRow();
     }
 };
-static void androidMetadata(const ImportResult &result, const QStringList &row, qsizetype previous) {
+static void androidMetadata(const ImportResult &result, const Row &row, std::size_t previous) {
     if (row.size() != 9 || result.entries.size() == previous)
         return;
     // Android's exporter writes these three fields beyond its six-column header.
-    const auto &entry = result.entries.last();
-    require(row[6] == row[3] && row[7] == QString::number(entry->period) &&
-                row[8] == QString::number(entry->digits),
+    const auto &entry = result.entries.back();
+    require(row[6] == row[3] && row[7] == std::to_string(entry->period) &&
+                row[8] == std::to_string(entry->digits),
             "Inconsistent Android CSV metadata.");
 }
-static void csvAccount(ImportResult &result, const QStringList &row, bool ios) {
-    const int expected = ios ? 11 : 6;
+
+static void validateRow(const Row &row, bool ios) {
+    const std::size_t expected = ios ? 11 : 6;
     require(row.size() == expected || (!ios && row.size() == 9), "Malformed CSV row.");
-    require(QStringList{"login", "1"}.contains(row[2]), "Unsupported Bitwarden CSV item type.");
+    require(row[2] == "login" || row[2] == "1", "Unsupported Bitwarden CSV item type.");
     if (ios)
-        require(row[5].isEmpty() && row[9].isEmpty(), "Password-manager CSVs are outside this release.");
+        require(row[5].empty() && row[9].empty(), "Password-manager CSVs are outside this release.");
+}
+
+static void csvAccount(ImportResult &result, const Row &row, bool ios) {
+    validateRow(row, ios);
     const auto &value = row[ios ? 10 : 5];
     auto previous = result.entries.size();
-    if (value.contains("://"))
+    if (value.find("://") != value.npos)
         uri(result, value);
     else
-        append(result, "totp", row[3], ios ? row[8] : QString{}, value, "SHA1", 6, 30);
+        append(result, "totp", row[3], ios ? row[8] : std::string{}, value, "SHA1", 6, 30);
     androidMetadata(result, row, previous);
 }
-ImportResult csv(const QByteArray &data) {
-    QStringDecoder decoder(QStringDecoder::Utf8);
-    QString text = decoder(data);
-    require(!decoder.hasError(), "CSV is not valid UTF-8.");
+
+ImportResult csv(ByteView data) {
+    require(utf8::isValid(data), "CSV is not valid UTF-8.");
     CsvReader reader;
-    reader.parse(text);
+    reader.parse(utf8::stripBom(asStringView(data)));
     require(reader.rows.size() >= 2, "Empty CSV export.");
-    auto header = reader.rows.takeFirst();
-    const QStringList android{"folder", "favorite", "type", "name", "login_uri", "login_totp"};
-    const QStringList ios{"folder",   "favorite",  "type",           "name",           "notes",     "fields",
-                          "reprompt", "login_uri", "login_username", "login_password", "login_totp"};
+    const auto &header = reader.rows.front();
+    const Row android{"folder", "favorite", "type", "name", "login_uri", "login_totp"};
+    const Row ios{"folder",   "favorite",  "type",           "name",           "notes",     "fields",
+                  "reprompt", "login_uri", "login_username", "login_password", "login_totp"};
     require(header == android || header == ios, "Unrecognized Bitwarden Authenticator CSV header.");
     ImportResult result;
     result.source = "Bitwarden Authenticator";
-    for (const auto &row : reader.rows)
-        csvAccount(result, row, header == ios);
+    const bool isIos = header == ios;
+    for (std::size_t i = 1; i < reader.rows.size(); ++i)
+        csvAccount(result, reader.rows[i], isIos);
     return result;
 }
 } // namespace aeris::imports

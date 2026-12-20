@@ -9,8 +9,8 @@
 namespace aeris::imports {
 
 using JsonValue = nuski::core::JsonValue;
-using JsonObject = nuski::core::JsonObject;
-using JsonArray = nuski::core::JsonArray;
+using JsonObject = nuski::core::JsonValue::Object;
+using JsonArray = nuski::core::JsonValue::Array;
 
 int defaultDigits(std::string_view type);
 std::string string(const JsonObject &o, std::string_view field, std::string fallback = {});

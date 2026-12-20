@@ -1,7 +1,7 @@
 #include "migration.h"
 #include "core/error.h"
+#include "core/utf8.h"
 #include "importer.h"
-#include <QStringDecoder>
 #include <cstddef>
 namespace aeris::imports {
 namespace {
@@ -10,8 +10,12 @@ constexpr const char *Malformed = "Malformed Google migration payload.";
 struct WireReader {
     const uint8_t *pos = nullptr;
     const uint8_t *end = nullptr;
-    bool eof() const { return pos == end; }
-    uint64_t remaining() const { return static_cast<uint64_t>(end - pos); }
+    bool eof() const {
+        return pos == end;
+    }
+    uint64_t remaining() const {
+        return static_cast<uint64_t>(end - pos);
+    }
 };
 
 struct WireTag {
@@ -19,8 +23,8 @@ struct WireTag {
     uint32_t wire = 0;
 };
 
-WireReader makeReader(QByteArrayView data) {
-    const auto *base = reinterpret_cast<const uint8_t *>(data.data());
+WireReader makeReader(ByteView data) {
+    const auto *base = data.data();
     return {base, base + data.size()};
 }
 
@@ -38,20 +42,18 @@ uint64_t readVarint(WireReader &r) {
     throw Error(Malformed);
 }
 
-QByteArrayView readBytes(WireReader &r) {
+ByteView readBytes(WireReader &r) {
     const uint64_t length = readVarint(r);
     require(length <= r.remaining(), Malformed);
-    const auto *start = reinterpret_cast<const char *>(r.pos);
+    const auto *start = r.pos;
     r.pos += static_cast<ptrdiff_t>(length);
-    return QByteArrayView(start, static_cast<qsizetype>(length));
+    return ByteView(start, static_cast<std::size_t>(length));
 }
 
-QString readUtf8(WireReader &r) {
+std::string readUtf8(WireReader &r) {
     const auto slice = readBytes(r);
-    QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
-    auto text = QString(decoder(slice));
-    require(!decoder.hasError(), Malformed);
-    return text;
+    require(utf8::isValid(slice), Malformed);
+    return std::string(asStringView(slice));
 }
 
 WireTag readTag(WireReader &r) {
@@ -86,9 +88,10 @@ void skipField(WireReader &r, uint32_t wireType) {
 
 void applyAccountBytes(MigrationAccount &a, WireReader &r, uint32_t field, uint32_t wire) {
     require(wire == 2, Malformed);
-    if (field == 1)
-        a.secret = readBytes(r).toByteArray();
-    else if (field == 2)
+    if (field == 1) {
+        const auto bytes = readBytes(r);
+        a.secret.assign(bytes.begin(), bytes.end());
+    } else if (field == 2)
         a.name = readUtf8(r);
     else
         a.issuer = readUtf8(r);
@@ -107,7 +110,7 @@ void applyAccountVarint(MigrationAccount &a, WireReader &r, uint32_t field, uint
         a.counter = static_cast<int64_t>(value);
 }
 
-MigrationAccount parseAccount(QByteArrayView data) {
+MigrationAccount parseAccount(ByteView data) {
     auto r = makeReader(data);
     MigrationAccount a;
     while (!r.eof()) {
@@ -136,7 +139,7 @@ void applyBatchInt(MigrationBatch &b, WireReader &r, uint32_t field, uint32_t wi
 }
 } // namespace
 
-MigrationBatch parseMigrationBatch(QByteArrayView data) {
+MigrationBatch parseMigrationBatch(ByteView data) {
     auto r = makeReader(data);
     MigrationBatch b;
     while (!r.eof()) {
@@ -144,7 +147,7 @@ MigrationBatch parseMigrationBatch(QByteArrayView data) {
         if (field == 1) {
             require(wire == 2, Malformed);
             require(b.accounts.size() < Importer::MaxEntries, "Too many accounts.");
-            b.accounts.append(parseAccount(readBytes(r)));
+            b.accounts.push_back(parseAccount(readBytes(r)));
         } else if (field >= 2 && field <= 5) {
             applyBatchInt(b, r, field, wire);
         } else {

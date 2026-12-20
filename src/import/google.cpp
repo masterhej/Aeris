@@ -1,10 +1,14 @@
+#include <nuski/core/json.h>
+
+// Provide the names expected by helpers.h for Nuski versions with nested JSON types.
+namespace nuski::core {
+using JsonObject = JsonValue::Object;
+using JsonArray = JsonValue::Array;
+} // namespace nuski::core
+
+#include "core/utf8.h"
 #include "helpers.h"
 #include "migration.h"
-#include <QBuffer>
-#include <QImageReader>
-#include <QMap>
-#include <QUrl>
-#include <QUrlQuery>
 #include <ZXing/ReadBarcode.h>
 #include <ZXing/ReaderOptions.h>
 #if __has_include(<ZXing/Barcode.h>)
@@ -12,43 +16,65 @@
 #else
 #include <ZXing/Result.h>
 #endif
+#include <map>
+#include <nuski/canvas/codecs.h>
+#include <nuski/core/url.h>
+#include <nuski/gfx/image.h>
+#include <ranges>
+
 namespace aeris::imports {
-QStringList qr(const QByteArray &data) {
-    QBuffer buffer;
-    buffer.setData(data);
-    buffer.open(QIODevice::ReadOnly);
-    QImageReader reader(&buffer);
-    auto format = reader.format();
-    require(format == "png" || format == "jpeg" || format == "jpg",
-            "Only PNG/JPEG migration screenshots are supported.");
-    auto size = reader.size();
-    require(size.isValid() && qint64(size.width()) * size.height() <= 25000000,
-            "Image exceeds the 25 megapixel limit.");
-    auto image = reader.read().convertToFormat(QImage::Format_Grayscale8);
-    require(!image.isNull(), "Unable to decode image.");
-    auto options = ZXing::ReaderOptions().setFormats(ZXing::BarcodeFormat::QRCode).setTryHarder(true);
-    auto results = ZXing::ReadBarcodes({image.constBits(), image.width(), image.height(),
-                                        ZXing::ImageFormat::Lum, int(image.bytesPerLine())},
-                                       options);
-    QStringList links;
-    for (const auto &result : results) {
-        require(result.isValid(), "Unreadable QR code.");
-        auto value = QString::fromStdString(result.text());
-        require(value.startsWith("otpauth-migration://"),
-                "Only Google migration QR codes can be imported. Enrollment QR codes are not supported.");
-        links.append(value);
-    }
-    require(!links.isEmpty(), "No Google migration QR code found.");
-    return links;
+namespace {
+using nuski::core::Url;
+
+nuski::gfx::Image screenshot(ByteView data) {
+    // Nuski checks dimensions before allocating. Check the decoded RGBA layout
+    // again here before allocating the additional one-byte-per-pixel scan buffer.
+    const auto magic = asStringView(data);
+    std::optional<nuski::gfx::Image> image;
+    if (magic.starts_with("\x89PNG"))
+        image = nuski::gfx::decodePng(data);
+    else if (magic.starts_with("\xff\xd8\xff"))
+        image = nuski::canvas::decodeJpeg(data);
+    else
+        throw Error("Only PNG/JPEG migration screenshots are supported.");
+    require(image.has_value(), "Unable to decode image.");
+    const auto count = std::uint64_t(image->width) * image->height;
+    require(count && count <= 25'000'000, "Image exceeds the 25 megapixel limit.");
+    require(image->pixels.size() == count * 4 && image->pixels.size() + count <= 128 * 1024 * 1024,
+            "Unable to decode image.");
+    return std::move(*image);
 }
-static MigrationBatch batch(const QString &link) {
-    QUrl url(link, QUrl::StrictMode);
-    require(url.isValid() && url.scheme() == "otpauth-migration" && url.host() == "offline",
+
+std::uint8_t luminance(const std::uint8_t *rgba) {
+    const int alpha = rgba[3];
+    const auto white = [alpha](int channel) { return (channel * alpha + 255 * (255 - alpha) + 127) / 255; };
+    return static_cast<std::uint8_t>((11 * white(rgba[0]) + 16 * white(rgba[1]) + 5 * white(rgba[2])) / 32);
+}
+
+std::string payload(const Url &url) {
+    // Decode a field at a time, keeping literal '+' in the Base64 data.
+    constexpr auto error = "Migration link must contain one payload.";
+    require(url.query.has_value(), error);
+    std::optional<std::string> data;
+    for (auto part : *url.query | std::views::split('&')) {
+        std::string_view item(part.begin(), part.end());
+        auto equals = item.find('=');
+        auto key = Url::percentDecode(item.substr(0, equals));
+        if (key != "data")
+            continue;
+        require(!data && equals != item.npos, error);
+        data = Url::percentDecode(item.substr(equals + 1));
+    }
+    require(data.has_value(), error);
+    return std::move(*data);
+}
+
+MigrationBatch batch(std::string_view link) {
+    auto url = Url::parse(link);
+    require(url && utf8::equalsIgnoreCaseAscii(url->scheme, "otpauth-migration") &&
+                utf8::equalsIgnoreCaseAscii(url->host, "offline"),
             "Malformed Google migration link.");
-    QUrlQuery query(url);
-    auto values = query.allQueryItemValues("data", QUrl::FullyDecoded);
-    require(values.size() == 1, "Migration link must contain one payload.");
-    auto bytes = crypto::base64(values.first());
+    auto bytes = crypto::base64(payload(*url));
     require(bytes.size() <= 1024 * 1024, "Migration payload exceeds supported size.");
     auto b = parseMigrationBatch(bytes);
     require(b.version == 1, "Unsupported Google migration version.");
@@ -56,42 +82,66 @@ static MigrationBatch batch(const QString &link) {
             "Invalid Google batch metadata.");
     return b;
 }
-static void googleEntry(ImportResult &r, const MigrationAccount &a) {
-    auto label = a.name;
+
+void googleEntry(ImportResult &r, MigrationAccount &a) {
+    auto &label = a.name;
     const auto &issuer = a.issuer;
     if (a.type != 2) {
-        r.unsupported.append({issuer + " / " + label,
-                              a.type == 1 ? "HOTP (counter-based)" : "Unsupported Google token type"});
+        r.unsupported.push_back(
+            {issuer + " / " + label, a.type == 1 ? "HOTP (counter-based)" : "Unsupported Google token type"});
         return;
     }
     require(a.algorithm >= 1 && a.algorithm <= 3, "Unsupported algorithm in Google account.");
     require(a.digits == 1 || a.digits == 2, "Unsupported digits in Google account.");
-    if (!issuer.isEmpty() && label.startsWith(issuer + ':'))
-        label = label.mid(issuer.size() + 1);
-    const QStringList algorithms{"SHA1", "SHA256", "SHA512"};
-    r.entries.append(std::make_shared<Entry>(issuer, label, a.secret,
-                                             algorithms.at(a.algorithm - 1), a.digits == 1 ? 6 : 8, 30));
+    if (!issuer.empty() && label.starts_with(issuer + ':'))
+        label.erase(0, issuer.size() + 1);
+    constexpr const char *algorithms[]{"SHA1", "SHA256", "SHA512"};
+    r.entries.push_back(std::make_shared<Entry>(issuer, std::move(label), std::move(a.secret),
+                                                algorithms[a.algorithm - 1], a.digits == 1 ? 6 : 8, 30));
 }
-ImportResult google(const QStringList &links) {
-    require(!links.isEmpty() && links.size() <= 100, "Invalid migration batch size.");
-    QMap<int, MigrationBatch> batches;
-    auto first = batch(links.first());
+} // namespace
+
+std::vector<std::string> qr(ByteView data) {
+    auto image = screenshot(data);
+    Bytes gray(image.pixels.size() / 4);
+    for (std::size_t i = 0; i < gray.size(); ++i)
+        gray[i] = luminance(image.pixels.data() + 4 * i);
+    ZXing::ImageView view{gray.data(), int(image.width), int(image.height), ZXing::ImageFormat::Lum};
+    ZXing::ReaderOptions options;
+    options.setFormats(ZXing::BarcodeFormat::QRCode).setTryHarder(true);
+    std::vector<std::string> links;
+    for (const auto &result : ZXing::ReadBarcodes(view, options)) {
+        require(result.isValid(), "Unreadable QR code.");
+        auto value = result.text();
+        require(utf8::isValid(value) && value.starts_with("otpauth-migration://"),
+                "Only Google migration QR codes can be imported. Enrollment QR codes are not supported.");
+        links.push_back(std::move(value));
+    }
+    require(!links.empty(), "No Google migration QR code found.");
+    return links;
+}
+
+ImportResult google(const std::vector<std::string> &links) {
+    require(!links.empty() && links.size() <= 100, "Invalid migration batch size.");
+    std::map<int, MigrationBatch> batches;
+    std::size_t accounts = 0;
     for (const auto &link : links) {
         auto b = batch(link);
-        require(b.id == first.id && b.size == first.size,
-                "Select only parts of the same Google export.");
-        require(!batches.contains(b.index), "Duplicate Google export part.");
-        batches.insert(b.index, std::move(b));
+        if (!batches.empty()) {
+            const auto &first = batches.begin()->second;
+            require(b.id == first.id && b.size == first.size, "Select only parts of the same Google export.");
+        }
+        accounts += b.accounts.size();
+        require(accounts <= Importer::MaxEntries, "Too many accounts.");
+        require(batches.emplace(b.index, std::move(b)).second, "Duplicate Google export part.");
     }
-    require(batches.size() == first.size, "Incomplete Google export. Select every part together.");
+    require(batches.size() == static_cast<std::size_t>(batches.begin()->second.size),
+            "Incomplete Google export. Select every part together.");
     ImportResult r;
     r.source = "Google Authenticator";
-    for (const auto &b : batches) {
-        for (const auto &a : b.accounts) {
-            require(r.entries.size() + r.unsupported.size() < Importer::MaxEntries, "Too many accounts.");
+    for (auto &[index, b] : batches)
+        for (auto &a : b.accounts)
             googleEntry(r, a);
-        }
-    }
     return r;
 }
 } // namespace aeris::imports

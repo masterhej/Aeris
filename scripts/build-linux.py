@@ -32,17 +32,6 @@ TOOLS = {
             f'https://github.com/linuxdeploy/linuxdeploy/releases/download/{LINUXDEPLOY_TAG}/linuxdeploy-x86_64.AppImage',
             'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d',
         ),
-        'plugin_qt': (
-            'https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage',
-            'cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617',
-        ),
-        'debs': [
-            ('http://archive.ubuntu.com/ubuntu/pool/main/libs/libsecret/libsecret-1-0_0.21.4-1build3_amd64.deb',
-             '7d7263ffc92c33042328f99c93433a846e8d9e549876dab18ba18606e6541ecd'),
-            ('http://archive.ubuntu.com/ubuntu/pool/universe/libs/libsecret/libsecret-1-dev_0.21.4-1build3_amd64.deb',
-             '54d8d5bca0a94450723e4ca529e0fdfa98dacb5c5808336adcc724e07148e358'),
-        ],
-        'gnu_triple': 'x86_64-linux-gnu',
     },
     'arm64': {
         'syft': (
@@ -53,23 +42,56 @@ TOOLS = {
             f'https://github.com/linuxdeploy/linuxdeploy/releases/download/{LINUXDEPLOY_TAG}/linuxdeploy-aarch64.AppImage',
             '620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff',
         ),
-        'plugin_qt': (
-            'https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-aarch64.AppImage',
-            'd5b5a9020065cefda8c7af7c9500f686b23640eac50c88201a81752c6ee2e49c',
-        ),
         'runtime': (
             'https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64',
             '9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900',
         ),
-        'debs': [
-            ('http://ports.ubuntu.com/ubuntu-ports/pool/main/libs/libsecret/libsecret-1-0_0.21.4-1build3_arm64.deb',
-             'b489847c20b4990e9e97dc701215c2af40ac071d9f1d465196a8a215b17ae2a4'),
-            ('http://ports.ubuntu.com/ubuntu-ports/pool/universe/libs/libsecret/libsecret-1-dev_0.21.4-1build3_arm64.deb',
-             '8018a125ee7b98eef88749bc8e716bb3d4feee48de8cab7035a3c7c984d8480d'),
-        ],
-        'gnu_triple': 'aarch64-linux-gnu',
     },
 }
+
+
+def resolve_nuski_source_dir(explicit=None, cache=None):
+    if explicit is not None:
+        candidate = Path(explicit).expanduser().resolve()
+        if not (candidate / 'CMakeLists.txt').is_file():
+            raise ValueError(f'Invalid --nuski directory (missing CMakeLists.txt): {candidate}')
+        return candidate
+    env_val = os.environ.get('NUSKI_SOURCE_DIR', '').strip()
+    if env_val:
+        candidate = Path(env_val).expanduser().resolve()
+        if not (candidate / 'CMakeLists.txt').is_file():
+            raise ValueError(f'Invalid NUSKI_SOURCE_DIR (missing CMakeLists.txt): {candidate}')
+        return candidate
+    candidates = [ROOT.parent / 'nuski']
+    if cache is not None:
+        candidates.append(Path(cache) / 'nuski')
+    for candidate in candidates:
+        if (candidate / 'CMakeLists.txt').is_file():
+            return candidate.resolve()
+    return None
+
+
+def require_nuski_source_dir(nuski_dir):
+    if nuski_dir is None or not (nuski_dir / 'CMakeLists.txt').is_file():
+        raise RuntimeError('Offline build requires Nuski source tree in seed, --nuski, or NUSKI_SOURCE_DIR')
+
+
+def add_nuski_to_tar(tar, nuski_dir):
+    require_nuski_source_dir(nuski_dir)
+
+    def _nuski_filter(tarinfo):
+        leaf = tarinfo.name.rsplit('/', 1)[-1]
+        if leaf == '.git':
+            return None
+        if (tarinfo.isdir() or tarinfo.issym()) and (
+            leaf.startswith(('.', 'build')) or leaf == '__pycache__'
+        ):
+            return None
+        return tarinfo
+
+    print(f'Packaging Nuski source seed from {nuski_dir}', flush=True)
+    tar.add(nuski_dir, arcname='nuski', filter=_nuski_filter)
+    return True
 
 
 def digest(path, algorithm='sha256'):
@@ -101,22 +123,27 @@ def download(url, path, expected, algorithm='sha256'):
 
 
 class LinuxBuilder:
-    def __init__(self, mode, jobs):
+    def __init__(self, mode, jobs, nuski_dir=None, offline=False):
         self.mode = mode
+        self.offline = offline
         self.jobs = jobs
         self.arch = 'amd64' if mode == 'amd64' else 'arm64'
+        self.nuski_arg = nuski_dir
         self.cache = Path(os.environ.get('BUILDLAB_CACHE', ROOT / 'build-deps/cache')) / 'aeris'
         self.out = Path(os.environ.get('BUILDLAB_ARTIFACTS', ROOT / 'artifacts'))
         self.out.mkdir(parents=True, exist_ok=True)
         self.env = dict(os.environ)
         self.env.update(VCPKG_DISABLE_METRICS='1', VCPKG_MAX_CONCURRENCY=str(jobs),
                         CMAKE_BUILD_PARALLEL_LEVEL=str(jobs))
-        baseline = json.loads((ROOT / 'vcpkg.json').read_text())['builtin-baseline']
+        self.nuski_dir = None
+        self._refresh_nuski_dir()
+        baseline = json.loads((ROOT / 'vcpkg.json').read_text(encoding='utf-8'))['builtin-baseline']
         self.record = {
             'application': 'com.cyberfracture.aeris',
             'mode': mode,
             'verified': False,
-            'version': re.search(r'project\(Aeris VERSION ([0-9.]+)', (ROOT / 'CMakeLists.txt').read_text())[1],
+            'version': re.search(r'project\(Aeris VERSION ([0-9.]+)',
+                                 (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8'))[1],
             'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
             'platform': platform.platform(),
             'architecture': platform.machine(),
@@ -137,27 +164,47 @@ class LinuxBuilder:
                                           'seconds': round(time.monotonic() - started, 2)})
         process.check_returncode()
 
-    def prepare_sysroot(self, arch):
-        spec = TOOLS[arch]
-        sysroot = self.cache / f'sysroot-{arch}'
-        marker = sysroot / '.complete-v2'
-        if not marker.is_file():
-            if sysroot.exists():
-                shutil.rmtree(sysroot)
-            sysroot.mkdir(parents=True)
-            for url, sha in spec['debs']:
-                name = url.rsplit('/', 1)[1]
-                archive = self.cache / 'downloads' / name
-                download(url, archive, sha)
-                self.run(['dpkg-deb', '-x', archive, sysroot])
-            pc = sysroot / 'usr/lib' / spec['gnu_triple'] / 'pkgconfig/libsecret-1.pc'
-            text = pc.read_text(encoding='utf-8')
-            text = re.sub(r'^prefix=/usr$', f'prefix={sysroot}/usr', text, flags=re.M)
-            # Dynamic linking uses system libgcrypt20; omit private static-only dep.
-            text = re.sub(r'^Requires\.private:.*$', '', text, flags=re.M)
-            pc.write_text(text, encoding='utf-8')
-            marker.touch()
-        return sysroot
+    def _refresh_nuski_dir(self):
+        self.nuski_dir = resolve_nuski_source_dir(self.nuski_arg, cache=self.cache)
+        if self.nuski_dir is not None:
+            self.env['NUSKI_SOURCE_DIR'] = str(self.nuski_dir)
+
+    def _import_offline_seed(self):
+        inputs_root = os.environ.get('BUILDLAB_INPUTS')
+        if not inputs_root:
+            return
+        seeds = sorted(Path(inputs_root).glob('*/artifacts/linux-offline-seed.tar*'))
+        seeds += sorted(Path(inputs_root).glob('*/artifacts/nuski-offline-seed.tar*'))
+        if not seeds:
+            return
+        self.offline = True
+        self.cache.mkdir(parents=True, exist_ok=True)
+        baseline = self.record['vcpkgBaseline']
+        refresh_dirs = {f'vcpkg-{baseline}', 'nuski'}
+        for seed in seeds:
+            print(f'Importing offline seed {seed} -> {self.cache}', flush=True)
+            with tarfile.open(seed, 'r:*') as tar:
+                members = tar.getmembers()
+                top_dirs = {m.name.split('/', 1)[0] for m in members if m.name}
+                for rel in refresh_dirs & top_dirs:
+                    existing = self.cache / rel
+                    if existing.exists():
+                        shutil.rmtree(existing)
+                for member in members:
+                    target = self.cache / member.name
+                    if member.isdir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    if target.exists() or target.is_symlink():
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    tar.extract(member, self.cache, filter='tar')
+        self._refresh_nuski_dir()
+
+    def _nuski_cmake_args(self):
+        if self.offline:
+            require_nuski_source_dir(self.nuski_dir)
+        return [f'-DNUSKI_SOURCE_DIR={self.nuski_dir}'] if self.nuski_dir is not None else []
 
     def prepare_deploy_tools(self, arch):
         spec = TOOLS[arch]
@@ -173,11 +220,8 @@ class LinuxBuilder:
         deploy_dir = tools / 'linuxdeploy'
         deploy_dir.mkdir(parents=True, exist_ok=True)
         linuxdeploy = deploy_dir / 'linuxdeploy'
-        plugin_qt = deploy_dir / 'linuxdeploy-plugin-qt'
         download(spec['linuxdeploy'][0], linuxdeploy, spec['linuxdeploy'][1])
-        download(spec['plugin_qt'][0], plugin_qt, spec['plugin_qt'][1])
         linuxdeploy.chmod(0o755)
-        plugin_qt.chmod(0o755)
         if 'runtime' in spec:
             runtime = deploy_dir / f'runtime-{arch}'
             download(spec['runtime'][0], runtime, spec['runtime'][1])
@@ -232,19 +276,10 @@ class LinuxBuilder:
                   f'--x-packages-root={self.cache / "vcpkg-packages"}'], check_name, env=clean)
 
     def build_amd64(self):
+        self._import_offline_seed()
         linuxdeploy = self.prepare_deploy_tools('amd64')
-        sysroot = self.prepare_sysroot('amd64')
         binary, toolchain = self.prepare_vcpkg()
         self.vcpkg_install(binary, 'x64-linux-release', 'x64-linux-release', 'vcpkg-install-amd64')
-        pc_dir = str(sysroot / 'usr/lib/x86_64-linux-gnu/pkgconfig')
-        lib_dir = str(sysroot / 'usr/lib/x86_64-linux-gnu')
-        build_env = dict(self.env)
-        build_env['PKG_CONFIG_PATH'] = pc_dir + (':' + build_env['PKG_CONFIG_PATH'] if build_env.get('PKG_CONFIG_PATH') else '')
-        self.run([sys.executable, 'scripts/build-keychain.py',
-                  '--prefix', 'build-deps/install', '--build-dir', 'build-deps/qtkeychain',
-                  '--source-dir', str(self.cache / 'qtkeychain-source'),
-                  '--jobs', str(self.jobs)], 'qtkeychain-build-amd64', env=build_env)
-        prefix = str(ROOT / 'build-deps/install')
         self.run(['cmake', '-S', '.', '-B', 'build-release', '-G', 'Ninja',
                   '-DCMAKE_BUILD_TYPE=Release',
                   f'-DCMAKE_TOOLCHAIN_FILE={toolchain}',
@@ -252,51 +287,36 @@ class LinuxBuilder:
                   '-DVCPKG_HOST_TRIPLET=x64-linux-release', '-DVCPKG_MANIFEST_INSTALL=OFF',
                   f'-DVCPKG_OVERLAY_TRIPLETS={ROOT / "packaging/triplets"}',
                   f'-DVCPKG_INSTALLED_DIR={ROOT / "vcpkg_installed"}',
-                  f'-DCMAKE_PREFIX_PATH={prefix}',
-                  f'-DQt6Keychain_DIR={ROOT / "build-deps/install/lib/cmake/Qt6Keychain"}',
-                  f'-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,{lib_dir}'],
-                 'configure-amd64', env=build_env)
-        self.run(['cmake', '--build', 'build-release', '--parallel', str(self.jobs)],
-                 'build-amd64', env=build_env)
-        ld_path = f'{ROOT / "build-deps/install/lib"}:{lib_dir}'
-        if build_env.get('LD_LIBRARY_PATH'):
-            ld_path += ':' + build_env['LD_LIBRARY_PATH']
-        run_env = dict(build_env, LD_LIBRARY_PATH=ld_path)
+                  *self._nuski_cmake_args()],
+                 'configure-amd64')
+        self.run(['cmake', '--build', 'build-release', '--parallel', str(self.jobs)], 'build-amd64')
         self.run(['ctest', '--test-dir', 'build-release', '--output-on-failure',
-                  '--output-junit', self.out / 'ctest.linux_amd64.xml'], 'ctest-amd64', env=run_env)
-        pkg_env = dict(run_env, LINUXDEPLOY=str(linuxdeploy),
+                  '--output-junit', self.out / 'ctest.linux_amd64.xml'], 'ctest-amd64')
+        pkg_env = dict(self.env, LINUXDEPLOY=str(linuxdeploy),
                        VCPKG_DIR=str(ROOT / 'vcpkg_installed/x64-linux-release'))
         self.run(['bash', 'scripts/package-linux.sh', 'build-release', 'release-assets'],
                  'package-amd64', env=pkg_env)
         appimage = ROOT / 'release-assets/aeris_linux_amd64.AppImage'
-        xcb_env = dict(self.env, APPIMAGE_EXTRACT_AND_RUN='1', QT_QPA_PLATFORM='xcb')
+        xcb_env = {k: v for k, v in self.env.items() if k != 'WAYLAND_DISPLAY'}
+        xcb_env['APPIMAGE_EXTRACT_AND_RUN'] = '1'
         self.run(['xvfb-run', '-a', str(appimage), '--smoke-test'], 'smoke-xcb-amd64', env=xcb_env)
         if shutil.which('weston'):
             self.run(['bash', 'scripts/smoke-linux.sh', str(appimage)], 'smoke-wayland-amd64')
         for name in ('aeris_linux_amd64.AppImage', 'aeris_linux_amd64.sbom.json'):
             shutil.copy2(ROOT / 'release-assets' / name, self.out / name)
-        self.record['dependencies'] = json.loads((ROOT / 'build-release/dependencies.json').read_text())
+        self.record['dependencies'] = json.loads((ROOT / 'build-release/dependencies.json').read_text(encoding='utf-8'))
         self.record['verified'] = True
 
     def build_arm64_cross(self):
+        self._import_offline_seed()
         linuxdeploy = self.prepare_deploy_tools('arm64')
-        sysroot = self.prepare_sysroot('arm64')
         binary, toolchain = self.prepare_vcpkg()
         self.vcpkg_install(binary, 'arm64-linux-release', 'x64-linux-release', 'vcpkg-install-arm64')
         pc_libdir = ':'.join([
-            str(sysroot / 'usr/lib/aarch64-linux-gnu/pkgconfig'),
             '/usr/lib/aarch64-linux-gnu/pkgconfig',
             '/usr/share/pkgconfig',
         ])
         cross_env = dict(self.env, PKG_CONFIG_LIBDIR=pc_libdir, PKG_CONFIG_PATH='')
-        self.run([sys.executable, 'scripts/build-keychain.py',
-                  '--prefix', 'build-deps/install-arm64',
-                  '--build-dir', 'build-deps/qtkeychain-arm64',
-                  '--source-dir', str(self.cache / 'qtkeychain-source'),
-                  '--jobs', str(self.jobs),
-                  '--cmake-arg=-DCMAKE_TOOLCHAIN_FILE=/opt/buildlab/linux-arm64.cmake',
-                  f'--cmake-arg=-DCMAKE_FIND_ROOT_PATH={sysroot / "usr"};/usr/aarch64-linux-gnu;/usr'],
-                 'qtkeychain-cross-arm64', env=cross_env)
         # Configure Aeris with vcpkg arm64-linux-release chained with BuildLab's linux-arm64 toolchain.
         clean = {k: v for k, v in cross_env.items() if k not in ('CC', 'CXX', 'AR')}
         chain_tc = ROOT / 'build-deps/aeris-linux-arm64.cmake'
@@ -304,7 +324,7 @@ class LinuxBuilder:
         chain_tc.write_text(
             'include("/opt/buildlab/linux-arm64.cmake")\n'
             f'list(PREPEND CMAKE_FIND_ROOT_PATH "{ROOT / "vcpkg_installed/arm64-linux-release"}" '
-            f'"{ROOT / "build-deps/install-arm64"}" "{sysroot / "usr"}")\n',
+            '"/usr/aarch64-linux-gnu")\n',
             encoding='utf-8',
         )
         self.run(['cmake', '-S', '.', '-B', 'build-release-arm64', '-G', 'Ninja',
@@ -317,29 +337,34 @@ class LinuxBuilder:
                   f'-DVCPKG_OVERLAY_TRIPLETS={ROOT / "packaging/triplets"}',
                   f'-DVCPKG_INSTALLED_DIR={ROOT / "vcpkg_installed"}',
                   f'-DOPENSSL_ROOT_DIR={ROOT / "vcpkg_installed/arm64-linux-release"}',
-                  '-DQt6_DIR=/usr/lib/aarch64-linux-gnu/cmake/Qt6',
-                  '-DQT_HOST_PATH=/usr',
-                  '-DQT_HOST_PATH_CMAKE_DIR=/usr/lib/x86_64-linux-gnu/cmake',
-                  f'-DQt6Keychain_DIR={ROOT / "build-deps/install-arm64/lib/cmake/Qt6Keychain"}',
-                  f'-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,{sysroot / "usr/lib/aarch64-linux-gnu"}:/usr/lib/aarch64-linux-gnu',
-                  '-DAERIS_FIXTURE_DIR=/tmp/aeris-arm64-fixtures'],
+                  '-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,/usr/lib/aarch64-linux-gnu',
+                  '-DAERIS_FIXTURE_DIR=/tmp/aeris-arm64-fixtures',
+                  *self._nuski_cmake_args()],
                  'configure-arm64', env=clean)
         self.run(['cmake', '--build', 'build-release-arm64', '--parallel', str(self.jobs)],
                  'build-arm64', env=clean)
-        # Verify ELF architecture on built binaries.
+        # Verify ELF architecture and zero Qt dependencies on built binaries.
         binaries = ['aeris', 'keychain_probe', 'test_core', 'test_import', 'test_storage', 'test_ui', 'test_order']
+        if (ROOT / 'build-release-arm64/test_ui_core').is_file():
+            binaries.append('test_ui_core')
         for name in binaries:
             header = subprocess.check_output(['aarch64-linux-gnu-readelf', '-h',
                                               str(ROOT / 'build-release-arm64' / name)], text=True)
             if 'AArch64' not in header:
                 raise RuntimeError(f'Binary is not AArch64: {name}')
-        # Stage installed tree, tests, runtime libs, and vcpkg metadata for linux-arm64-emulated.
+        dynamic = subprocess.check_output(['aarch64-linux-gnu-readelf', '-d',
+                                           str(ROOT / 'build-release-arm64/aeris')], text=True)
+        if 'libqt' in dynamic.lower():
+            raise RuntimeError('Unexpected Qt shared library dependency in build-release-arm64/aeris')
+        # Stage installed tree, tests, and vcpkg metadata for linux-arm64-emulated.
         stage = ROOT / 'build-stage-arm64'
         if stage.exists():
             shutil.rmtree(stage)
         stage.mkdir(parents=True)
         self.run(['cmake', '--install', 'build-release-arm64', '--prefix', '/usr'],
                  'install-stage-arm64', env=dict(self.env, DESTDIR=str(stage / 'AppDir')))
+        if not (stage / 'AppDir/usr/share/aeris/brands.pak').is_file():
+            raise RuntimeError('Missing brands.pak in staged arm64 AppDir')
         self.run([sys.executable, 'scripts/normalize-dependencies.py',
                   'build-release-arm64/dependencies.json', 'vcpkg_installed/arm64-linux-release'])
         shutil.copy2(ROOT / 'build-release-arm64/dependencies.json', stage / 'dependencies.json')
@@ -349,15 +374,6 @@ class LinuxBuilder:
         tests_dir.mkdir()
         for name in binaries[1:]:
             shutil.copy2(ROOT / 'build-release-arm64' / name, tests_dir / name)
-        libs_dir = stage / 'extra-libs'
-        libs_dir.mkdir()
-        for src_dir in (ROOT / 'build-deps/install-arm64/lib', sysroot / 'usr/lib/aarch64-linux-gnu'):
-            for lib in src_dir.glob('lib*.so*'):
-                dest = libs_dir / lib.name
-                if lib.is_symlink():
-                    os.symlink(os.readlink(lib), dest)
-                elif lib.is_file():
-                    shutil.copy2(lib, dest)
         vcpkg_meta = stage / 'vcpkg_installed'
         (vcpkg_meta / 'vcpkg').mkdir(parents=True)
         shutil.copy2(ROOT / 'vcpkg_installed/vcpkg/status', vcpkg_meta / 'vcpkg/status')
@@ -365,11 +381,19 @@ class LinuxBuilder:
             target = vcpkg_meta / 'arm64-linux-release/share' / copyright_file.parent.name / 'copyright'
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(copyright_file, target)
+        if self.nuski_dir is not None:
+            nuski_lic_stage = stage / 'nuski-licenses'
+            nuski_lic_stage.mkdir(parents=True, exist_ok=True)
+            if (self.nuski_dir / 'LICENSES').is_dir():
+                shutil.copytree(self.nuski_dir / 'LICENSES', nuski_lic_stage / 'LICENSES', dirs_exist_ok=True)
+            for pattern in ('LICENSE*', 'NOTICE*', 'COPYING*'):
+                for lic_file in self.nuski_dir.glob(pattern):
+                    if lic_file.is_file():
+                        shutil.copy2(lic_file, nuski_lic_stage / lic_file.name)
         # Bundle SHA256-verified arm64 deploy tools so linux-arm64-emulated runs fully offline.
         tools_dst = stage / 'tools'
         tools_dst.mkdir()
         shutil.copy2(linuxdeploy, tools_dst / 'linuxdeploy')
-        shutil.copy2(linuxdeploy.parent / 'linuxdeploy-plugin-qt', tools_dst / 'linuxdeploy-plugin-qt')
         shutil.copy2(linuxdeploy.parent / 'runtime-arm64', tools_dst / 'runtime-aarch64')
         shutil.copy2(self.cache / 'tools-arm64' / f'syft-{SYFT_VERSION}' / 'syft', tools_dst / 'syft')
         for tool in tools_dst.iterdir():
@@ -377,12 +401,13 @@ class LinuxBuilder:
         tarball = self.out / 'linux-arm64-stage.tar.gz'
         with tarfile.open(tarball, 'w:gz', dereference=False) as tar:
             tar.add(stage, arcname='stage')
-        self.record['dependencies'] = json.loads((stage / 'dependencies.json').read_text())
+        self.record['dependencies'] = json.loads((stage / 'dependencies.json').read_text(encoding='utf-8'))
         self.record['verified'] = True
 
     def package_arm64_vm(self):
         if platform.machine().lower() != 'aarch64':
             raise RuntimeError('arm64-package must run on an aarch64 Linux guest')
+        self._import_offline_seed()
         inputs = Path(os.environ['BUILDLAB_INPUTS'])
         stage_archives = list(inputs.glob('*/artifacts/linux-arm64-stage.tar.gz'))
         if len(stage_archives) != 1:
@@ -398,9 +423,12 @@ class LinuxBuilder:
         if fixtures_link.is_symlink() or fixtures_link.exists():
             fixtures_link.unlink()
         os.symlink(ROOT / 'tests/fixtures', fixtures_link)
-        extra_libs = str(stage / 'extra-libs')
-        test_env = dict(self.env, LD_LIBRARY_PATH=extra_libs, QT_QPA_PLATFORM='offscreen')
-        for suite in ('core', 'import', 'storage', 'ui', 'order'):
+        appdir = stage / 'AppDir'
+        test_env = dict(self.env, AERIS_BRANDS_PAK=str(appdir / 'usr/share/aeris/brands.pak'))
+        suites = ['core', 'import', 'storage', 'ui', 'order']
+        if (stage / 'tests-bin/test_ui_core').is_file():
+            suites.insert(3, 'ui_core')
+        for suite in suites:
             self.run([stage / 'tests-bin' / f'test_{suite}'], f'native-arm64-test-{suite}', env=test_env)
         keyring_env = dict(test_env, DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent-aeris-test-bus')
         self.run([stage / 'tests-bin/keychain_probe', '--expect-unavailable'],
@@ -411,34 +439,32 @@ class LinuxBuilder:
             self.env['PATH'] = str(tools_dir) + os.pathsep + self.env.get('PATH', '')
         else:
             linuxdeploy = self.prepare_deploy_tools('arm64')
-        appdir = stage / 'AppDir'
-        self.run([sys.executable, 'scripts/licenses.py',
-                  appdir / 'usr/share/aeris/licenses',
-                  '--vcpkg', stage / 'vcpkg_installed/arm64-linux-release'], 'licenses-arm64')
+        license_cmd = [sys.executable, 'scripts/licenses.py',
+                       appdir / 'usr/share/aeris/licenses',
+                       '--vcpkg', stage / 'vcpkg_installed/arm64-linux-release']
+        nuski_lic = self.nuski_dir if self.nuski_dir is not None else (
+            stage / 'nuski-licenses' if (stage / 'nuski-licenses').is_dir() else None
+        )
+        if nuski_lic is not None:
+            license_cmd += ['--nuski', nuski_lic]
+        self.run(license_cmd, 'licenses-arm64')
         out_dir = ROOT / 'release-assets'
         out_dir.mkdir(exist_ok=True)
         appimage = out_dir / 'aeris_linux_arm64.AppImage'
         deploy_env = dict(
             self.env,
-            LD_LIBRARY_PATH=extra_libs,
-            QMAKE='qmake6',
-            EXTRA_QT_MODULES='waylandcompositor',
-            EXTRA_QT_PLUGINS='platforms;imageformats;wayland-decoration-client;wayland-graphics-integration-client;wayland-shell-integration',
-            EXTRA_PLATFORM_PLUGINS='libqwayland-generic.so;libqwayland-egl.so;libqxcb.so',
             OUTPUT=str(appimage),
             APPIMAGE_EXTRACT_AND_RUN='1',
         )
         if (tools_dir / 'runtime-aarch64').is_file():
             deploy_env['LDAI_RUNTIME_FILE'] = str(tools_dir / 'runtime-aarch64')
-        self.run([linuxdeploy, '--appdir', appdir, '--plugin', 'qt', '--output', 'appimage'],
+        self.run([linuxdeploy, '--appdir', appdir, '--output', 'appimage'],
                  'linuxdeploy-arm64', env=deploy_env)
-        if not any(appdir.rglob('*qxcb*')):
-            raise RuntimeError('Missing qxcb plugin in arm64 AppDir')
-        if not any(appdir.rglob('*qwayland*')):
-            raise RuntimeError('Missing qwayland plugin in arm64 AppDir')
-        for group in ('wayland-decoration-client', 'wayland-graphics-integration-client', 'wayland-shell-integration'):
-            if not any((appdir / 'usr/plugins' / group).glob('*.so')):
-                raise RuntimeError(f'Missing {group} plugins in arm64 AppDir')
+        if not (appdir / 'usr/share/aeris/brands.pak').is_file():
+            raise RuntimeError('Missing brands.pak in arm64 AppDir')
+        dynamic = subprocess.check_output(['readelf', '-d', str(appdir / 'usr/bin/aeris')], text=True)
+        if 'libqt' in dynamic.lower():
+            raise RuntimeError('Unexpected Qt shared library dependency in arm64 AppDir aeris binary')
         sbom = out_dir / 'aeris_linux_arm64.sbom.json'
         self.run(['syft', f'dir:{appdir}', '-o', f'spdx-json={sbom}'], 'syft-arm64')
         self.run([sys.executable, 'scripts/complete-sbom.py', sbom,
@@ -446,38 +472,32 @@ class LinuxBuilder:
                   '--build', stage], 'complete-sbom-arm64')
         self.run([sys.executable, 'scripts/check-sbom.py', sbom], 'check-sbom-arm64')
         # Smoke test AppImage natively on ARM64 VM on real Xorg DISPLAY=:0.
-        self.run([appimage, '--smoke-test'], 'smoke-xcb-arm64',
-                 env=dict(self.env, APPIMAGE_EXTRACT_AND_RUN='1', DISPLAY=':0', QT_QPA_PLATFORM='xcb'))
+        smoke_env = {k: v for k, v in self.env.items() if k != 'WAYLAND_DISPLAY'}
+        smoke_env.update(APPIMAGE_EXTRACT_AND_RUN='1', DISPLAY=':0')
+        self.run([appimage, '--smoke-test'], 'smoke-xcb-arm64', env=smoke_env)
         for name in ('aeris_linux_arm64.AppImage', 'aeris_linux_arm64.sbom.json'):
             shutil.copy2(out_dir / name, self.out / name)
-        self.record['dependencies'] = json.loads((stage / 'dependencies.json').read_text())
+        self.record['dependencies'] = json.loads((stage / 'dependencies.json').read_text(encoding='utf-8'))
         self.record['verified'] = True
 
-    def _prepare_keychain_source(self):
-        keychain_src = self.cache / 'qtkeychain-source'
-        keychain_py = (ROOT / 'scripts/build-keychain.py').read_text()
-        kc_commit = re.search(r"commit\s*=\s*'([0-9a-f]+)'", keychain_py, flags=re.IGNORECASE)[1]
-        if not (keychain_src / '.git').exists():
-            self.run(['git', 'init', keychain_src])
-            self.run(['git', '-C', keychain_src, 'remote', 'add', 'origin', 'https://github.com/frankosterfeld/qtkeychain.git'])
-        if subprocess.run(['git', '-C', keychain_src, 'cat-file', '-e', f'{kc_commit}^{{commit}}']).returncode != 0:
-            self.run(['git', '-C', keychain_src, 'fetch', '--depth', '1', 'origin', kc_commit])
-        self.run(['git', '-C', keychain_src, 'checkout', '--detach', kc_commit])
-        return keychain_src
-
     def build_macos_seed(self):
+        require_nuski_source_dir(self.nuski_dir)
         self.prepare_vcpkg()
         baseline = self.record['vcpkgBaseline']
         vcpkg_dir = self.cache / ('vcpkg-' + baseline)
         # Parse vcpkg-tool-metadata.txt for the pinned macOS vcpkg binary.
-        meta = dict(line.split('=', 1) for line in (vcpkg_dir / 'scripts/vcpkg-tool-metadata.txt').read_text().splitlines() if '=' in line)
+        meta = dict(
+            line.split('=', 1)
+            for line in (vcpkg_dir / 'scripts/vcpkg-tool-metadata.txt').read_text(encoding='utf-8').splitlines()
+            if '=' in line
+        )
         tag = meta['VCPKG_TOOL_RELEASE_TAG'].strip()
         mac_vcpkg = self.cache / 'downloads' / f'vcpkg-macos-{tag}'
         download(f'https://github.com/microsoft/vcpkg-tool/releases/download/{tag}/vcpkg-macos',
                  mac_vcpkg, meta['VCPKG_MACOS_SHA'].strip(), algorithm='sha512')
         mac_vcpkg.chmod(0o755)
         # Fetch macOS vcpkg tool archives from vcpkg-tools.json.
-        vcpkg_tools = json.loads((vcpkg_dir / 'scripts/vcpkg-tools.json').read_text())['tools']
+        vcpkg_tools = json.loads((vcpkg_dir / 'scripts/vcpkg-tools.json').read_text(encoding='utf-8'))['tools']
         mac_vcpkg_tools = []
         for tool_name in ('cmake', 'ninja'):
             entry = next(t for t in vcpkg_tools if t.get('name') == tool_name and t.get('os') == 'osx')
@@ -503,16 +523,16 @@ class LinuxBuilder:
             dest = self.cache / 'downloads' / fname
             download(f'https://ftp.gnu.org/gnu/{name}/{fname}', dest, sha)
             autotool_files.append((dest, fname))
-        keychain_src = self._prepare_keychain_source()
         seed = self.out / 'macos-offline-seed.tar'
+
         def _vcpkg_filter(ti):
             if ti.name == f'vcpkg-{baseline}/vcpkg':
                 return None
             return ti
+
         with tarfile.open(seed, 'w', dereference=False) as tar:
             tar.add(vcpkg_dir, arcname=f'vcpkg-{baseline}', filter=_vcpkg_filter)
             tar.add(mac_vcpkg, arcname=f'vcpkg-{baseline}/vcpkg')
-            tar.add(keychain_src, arcname='qtkeychain-source')
             vcpkg_dl = self.cache / 'downloads/vcpkg'
             for item in sorted(vcpkg_dl.iterdir()):
                 if not item.is_file() or item.name.endswith('.part'):
@@ -525,18 +545,24 @@ class LinuxBuilder:
             tar.add(mac_syft, arcname=f'downloads/{mac_syft_name}')
             for src, fname in autotool_files:
                 tar.add(src, arcname=f'downloads/{fname}')
+            self.record['nuskiSeeded'] = add_nuski_to_tar(tar, self.nuski_dir)
         self.record['verified'] = True
 
     def build_windows_seed(self):
-        binary, _ = self.prepare_vcpkg()
+        require_nuski_source_dir(self.nuski_dir)
+        self.prepare_vcpkg()
         baseline = self.record['vcpkgBaseline']
         vcpkg_dir = self.cache / ('vcpkg-' + baseline)
-        meta = dict(line.split('=', 1) for line in (vcpkg_dir / 'scripts/vcpkg-tool-metadata.txt').read_text().splitlines() if '=' in line)
+        meta = dict(
+            line.split('=', 1)
+            for line in (vcpkg_dir / 'scripts/vcpkg-tool-metadata.txt').read_text(encoding='utf-8').splitlines()
+            if '=' in line
+        )
         tag = meta['VCPKG_TOOL_RELEASE_TAG'].strip()
         win_vcpkg = self.cache / 'downloads' / f'vcpkg-win-{tag}.exe'
         download(f'https://github.com/microsoft/vcpkg-tool/releases/download/{tag}/vcpkg.exe',
                  win_vcpkg, '7c4019759e715731e068fe689b91e3c95c0dd2d3e64da80300c0e90cc3ca565b', algorithm='sha256')
-        vcpkg_tools = json.loads((vcpkg_dir / 'scripts/vcpkg-tools.json').read_text())['tools']
+        vcpkg_tools = json.loads((vcpkg_dir / 'scripts/vcpkg-tools.json').read_text(encoding='utf-8'))['tools']
         win_vcpkg_files = []
         for tool_name, arch_match in (
             ('cmake', ('amd64',)),
@@ -591,16 +617,16 @@ class LinuxBuilder:
         nsis = self.cache / 'downloads' / nsis_name
         download('https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip',
                  nsis, 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8')
-        keychain_src = self._prepare_keychain_source()
         seed = self.out / 'windows-offline-seed.tar'
+
         def _vcpkg_filter(ti):
             if ti.name == f'vcpkg-{baseline}/vcpkg':
                 return None
             return ti
+
         with tarfile.open(seed, 'w', dereference=False) as tar:
             tar.add(vcpkg_dir, arcname=f'vcpkg-{baseline}', filter=_vcpkg_filter)
             tar.add(win_vcpkg, arcname=f'vcpkg-{baseline}/vcpkg.exe')
-            tar.add(keychain_src, arcname='qtkeychain-source')
             vcpkg_dl = self.cache / 'downloads/vcpkg'
             for item in sorted(vcpkg_dl.iterdir()):
                 if not item.is_file() or item.name.endswith('.part'):
@@ -612,6 +638,7 @@ class LinuxBuilder:
                 tar.add(src, arcname=f'downloads/vcpkg/{archive_name}')
             tar.add(win_syft, arcname=f'downloads/{win_syft_name}')
             tar.add(nsis, arcname=f'downloads/{nsis_name}')
+            self.record['nuskiSeeded'] = add_nuski_to_tar(tar, self.nuski_dir)
         self.record['verified'] = True
 
     def execute(self):
@@ -644,9 +671,13 @@ def main():
     parser.add_argument('--mode', required=True,
                         choices=('amd64', 'arm64-cross', 'arm64-package', 'macos-seed', 'windows-seed', 'offline-seeds'))
     parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--offline', action='store_true',
+                        help='Require local Nuski sources even when no offline seed is imported')
+    parser.add_argument('--nuski', type=Path,
+                        help='Path to Nuski source tree (overrides NUSKI_SOURCE_DIR and sibling ../nuski)')
     args = parser.parse_args()
     os.chdir(ROOT)
-    LinuxBuilder(args.mode, args.jobs).execute()
+    LinuxBuilder(args.mode, args.jobs, nuski_dir=args.nuski, offline=args.offline).execute()
 
 
 if __name__ == '__main__':

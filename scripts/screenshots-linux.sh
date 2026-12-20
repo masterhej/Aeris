@@ -18,14 +18,17 @@ cat > "$runtime/openbox.xml" <<'XML'
 </openbox_config>
 XML
 export XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/data" TMPDIR="$runtime"
-export QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=2 QT_FONT_DPI=96 AERIS_SCREENSHOT_DIR="$output"
+export AERIS_SCREENSHOT_DIR="$output"
+if [[ -f "$build/brands.pak" ]]; then
+  export AERIS_BRANDS_PAK="$build/brands.pak"
+fi
 for scene in Light-Compact Dark-Cards Midnight-List Ocean-Cards Forest-Compact Violet-Cards Rose-List Paper-Compact System-List; do
-export AERIS_SCREENSHOT_SCENE="$scene"
-xvfb-run -a -s '-screen 0 3200x2200x24 -dpi 96' bash -c '
-  openbox --config-file "$1" > "$4/openbox.log" 2>&1 &
-  wm_pid=$!
-  trap '\''kill "$wm_pid" 2>/dev/null || true'\'' EXIT
-  sleep 1
-  "$2/test_ui" gallery
-' _ "$runtime/openbox.xml" "$build" "$output" "$runtime"
+  export AERIS_SCREENSHOT_SCENE="$scene"
+  xvfb-run -a -s '-screen 0 3200x2200x24 -dpi 96' env -u WAYLAND_DISPLAY bash -c '
+    openbox --config-file "$1" > "$4/openbox.log" 2>&1 &
+    wm_pid=$!
+    trap '\''kill "$wm_pid" 2>/dev/null || true'\'' EXIT
+    sleep 1
+    "$2/test_ui" gallery
+  ' _ "$runtime/openbox.xml" "$build" "$output" "$runtime"
 done

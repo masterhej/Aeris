@@ -4,7 +4,6 @@ on:
 permissions:
   contents: read
 env:
-  QT_VERSION: '6.10.2'
   SYFT_VERSION: v1.51.0
   VCPKG_COMMIT: 1b8684647ee9b939927db3af292056024fdf68f9
 jobs:
@@ -20,19 +19,17 @@ jobs:
             arch: amd64
             tool_arch: x86_64
             deploy_sha: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
-            plugin_sha: cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617
           - runner: ubuntu-24.04-arm
             arch: arm64
             tool_arch: aarch64
             deploy_sha: 620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff
-            plugin_sha: d5b5a9020065cefda8c7af7c9500f686b23640eac50c88201a81752c6ee2e49c
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config g++ qt6-base-dev qtkeychain-qt6-dev qt6-wayland libssl-dev libsodium-dev libzip-dev libzxing-dev libgl1-mesa-dev libfuse2t64 xvfb xauth weston ripgrep file
+          sudo apt-get install -y cmake ninja-build pkg-config g++ python3 libssl-dev libsodium-dev libzip-dev libzxing-dev libwayland-dev wayland-protocols libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-icccm4-dev libxcb-randr0-dev libxcb-cursor-dev libxcb-xkb-dev libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libfuse2t64 xvfb xauth weston ripgrep file
       - uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26
         with:
           syft-version: ${{ env.SYFT_VERSION }}
@@ -40,12 +37,10 @@ jobs:
         env:
           TOOL_ARCH: ${{ matrix.tool_arch }}
           DEPLOY_SHA: ${{ matrix.deploy_sha }}
-          PLUGIN_SHA: ${{ matrix.plugin_sha }}
         run: |
           curl -fL --retry 3 "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$TOOL_ARCH.AppImage" -o linuxdeploy
-          curl -fL --retry 3 "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-$TOOL_ARCH.AppImage" -o linuxdeploy-plugin-qt
-          printf '%s  %s\n' "$DEPLOY_SHA" linuxdeploy "$PLUGIN_SHA" linuxdeploy-plugin-qt | sha256sum -c -
-          chmod +x linuxdeploy linuxdeploy-plugin-qt
+          printf '%s  %s\n' "$DEPLOY_SHA" linuxdeploy | sha256sum -c -
+          chmod +x linuxdeploy
       - name: Build, package and smoke test
         run: |
           cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -67,12 +62,10 @@ jobs:
           - runner: windows-latest
             arch: amd64
             triplet: x64-windows
-            qt_arch: win64_msvc2022_64
             msvc: x64
           - runner: windows-11-arm
             arch: arm64
             triplet: arm64-windows
-            qt_arch: win64_msvc2022_arm64
             msvc: amd64_arm64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -80,11 +73,6 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: ${{ matrix.msvc }}
-      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
-        with:
-          version: ${{ env.QT_VERSION }}
-          arch: ${{ matrix.qt_arch }}
-          cache: true
       - uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26
         with:
           syft-version: ${{ env.SYFT_VERSION }}
@@ -99,13 +87,11 @@ jobs:
           git clone https://github.com/microsoft/vcpkg.git build-deps/vcpkg
           git -C build-deps/vcpkg checkout --detach $env:VCPKG_COMMIT
           & build-deps/vcpkg/bootstrap-vcpkg.bat -disableMetrics
-          python scripts/build-keychain.py --prefix build-deps/install
-          if ($LASTEXITCODE) { throw 'QtKeychain build failed' }
-          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$PWD/build-deps/vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed" "-DCMAKE_PREFIX_PATH=$PWD/build-deps/install;$env:QT_ROOT_DIR"
+          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$PWD/build-deps/vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed"
           if ($LASTEXITCODE) { throw 'Configure failed' }
           cmake --build build-release --parallel 3
           if ($LASTEXITCODE) { throw 'Build failed' }
-          $env:PATH = "$PWD/vcpkg_installed/$env:TRIPLET/bin;$PWD/build-deps/install/bin;$env:PATH"
+          $env:PATH = "$PWD/vcpkg_installed/$env:TRIPLET/bin;$env:PATH"
           ctest --test-dir build-release --output-on-failure
           if ($LASTEXITCODE) { throw 'Tests failed' }
           ./scripts/package-windows.ps1 -Arch $env:ARCH -Triplet $env:TRIPLET
@@ -129,11 +115,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
-        with:
-          version: ${{ env.QT_VERSION }}
-          arch: clang_64
-          cache: true
       - name: Dependencies, native build and tests
         env:
           ARCH: ${{ matrix.arch }}
@@ -143,8 +124,7 @@ jobs:
           git clone https://github.com/microsoft/vcpkg.git build-deps/vcpkg
           git -C build-deps/vcpkg checkout --detach "$VCPKG_COMMIT"
           build-deps/vcpkg/bootstrap-vcpkg.sh -disableMetrics
-          python3 scripts/build-keychain.py --prefix build-deps/install --arch "$ARCH"
-          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_TOOLCHAIN_FILE="$PWD/build-deps/vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_TRIPLETS="$PWD/packaging/triplets" -DVCPKG_TARGET_TRIPLET="$TRIPLET" -DVCPKG_INSTALLED_DIR="$PWD/vcpkg_installed" -DCMAKE_PREFIX_PATH="$PWD/build-deps/install;$QT_ROOT_DIR"
+          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_TOOLCHAIN_FILE="$PWD/build-deps/vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_TRIPLETS="$PWD/packaging/triplets" -DVCPKG_TARGET_TRIPLET="$TRIPLET" -DVCPKG_INSTALLED_DIR="$PWD/vcpkg_installed"
           cmake --build build-release --parallel 3
           ctest --test-dir build-release --output-on-failure
           scripts/package-macos.sh "$TRIPLET"
@@ -174,8 +154,8 @@ jobs:
           python3 scripts/merge-macos.py build-universal/x64/aeris.app build-universal/arm64/aeris.app build-universal/Aeris.app
           python3 scripts/audit-macos.py build-universal/Aeris.app
           softwareupdate --install-rosetta --agree-to-license
-          QT_QPA_PLATFORM=offscreen arch -arm64 build-universal/Aeris.app/Contents/MacOS/aeris --smoke-test
-          QT_QPA_PLATFORM=offscreen arch -x86_64 build-universal/Aeris.app/Contents/MacOS/aeris --smoke-test
+          arch -arm64 build-universal/Aeris.app/Contents/MacOS/aeris --smoke-test
+          arch -x86_64 build-universal/Aeris.app/Contents/MacOS/aeris --smoke-test
           syft dir:build-universal/Aeris.app -o spdx-json=release-assets/aeris_macos_universal.sbom.json
           mkdir -p build-release
           cp build-universal/Aeris.app/Contents/Resources/dependencies.json build-release/
@@ -186,7 +166,7 @@ jobs:
           ln -s /Applications build-universal/dmg/Applications
           hdiutil create -volname Aeris -srcfolder build-universal/dmg -ov -format UDZO release-assets/aeris_macos_universal.dmg
           hdiutil attach release-assets/aeris_macos_universal.dmg -mountpoint "$RUNNER_TEMP/aeris-dmg"
-          QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/aeris-dmg/Aeris.app/Contents/MacOS/aeris" --smoke-test
+          "$RUNNER_TEMP/aeris-dmg/Aeris.app/Contents/MacOS/aeris" --smoke-test
           hdiutil detach "$RUNNER_TEMP/aeris-dmg"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

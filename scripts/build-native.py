@@ -17,8 +17,6 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-QT_VERSION = '6.10.2'
-AQT_VERSION = '3.3.0'
 SYFT_VERSION = '1.51.0'
 NSIS_VERSION = '3.13'
 SYFT_HASHES = {
@@ -34,6 +32,50 @@ AUTOTOOLS = [
     ('libtool', '2.5.4', 'f81f5860666b0bc7d84baddefa60d1cb9fa6fceb2398cc3baca6afaa60266675'),
     ('autoconf-archive', '2024.10.16', '7bcd5d001916f3a50ed7436f4f700e3d2b1bade3ed803219c592d62502a57363'),
 ]
+
+
+def resolve_nuski_source_dir(explicit=None, cache=None):
+    if explicit is not None:
+        candidate = Path(explicit).expanduser().resolve()
+        if not (candidate / 'CMakeLists.txt').is_file():
+            raise ValueError(f'Invalid --nuski directory (missing CMakeLists.txt): {candidate}')
+        return candidate
+    env_val = os.environ.get('NUSKI_SOURCE_DIR', '').strip()
+    if env_val:
+        candidate = Path(env_val).expanduser().resolve()
+        if not (candidate / 'CMakeLists.txt').is_file():
+            raise ValueError(f'Invalid NUSKI_SOURCE_DIR (missing CMakeLists.txt): {candidate}')
+        return candidate
+    candidates = [ROOT.parent / 'nuski']
+    if cache is not None:
+        candidates.append(Path(cache) / 'nuski')
+    for candidate in candidates:
+        if (candidate / 'CMakeLists.txt').is_file():
+            return candidate.resolve()
+    return None
+
+
+def require_nuski_source_dir(nuski_dir):
+    if nuski_dir is None or not (nuski_dir / 'CMakeLists.txt').is_file():
+        raise RuntimeError('Offline build requires Nuski source tree in seed, --nuski, or NUSKI_SOURCE_DIR')
+
+
+def add_nuski_to_tar(tar, nuski_dir):
+    require_nuski_source_dir(nuski_dir)
+
+    def _nuski_filter(tarinfo):
+        leaf = tarinfo.name.rsplit('/', 1)[-1]
+        if leaf == '.git':
+            return None
+        if (tarinfo.isdir() or tarinfo.issym()) and (
+            leaf.startswith(('.', 'build')) or leaf == '__pycache__'
+        ):
+            return None
+        return tarinfo
+
+    print(f'Packaging Nuski source seed from {nuski_dir}', flush=True)
+    tar.add(nuski_dir, arcname='nuski', filter=_nuski_filter)
+    return True
 
 
 def digest(path):
@@ -65,7 +107,7 @@ def download(url, path, expected):
 
 class Build:
     def __init__(self, target, jobs, all_arches=False, universal=False,
-                 arm64_only=False, export_offline_seed=False):
+                 arm64_only=False, export_offline_seed=False, nuski_dir=None, offline=False):
         self.target, self.jobs = target, jobs
         self.windows = target == 'windows-x64'
         self.mac_arm64 = target == 'macos-arm64'
@@ -73,6 +115,9 @@ class Build:
         self.arm64_only = arm64_only and self.windows
         self.universal = universal and (not self.windows)
         self.export_offline_seed = export_offline_seed
+        self.offline = offline or export_offline_seed
+        self.nuski_arg = nuski_dir
+        self.nuski_dir = None
         if self.windows:
             if self.arm64_only:
                 self.name = 'windows_arm64'
@@ -99,12 +144,13 @@ class Build:
         self.env = dict(os.environ)
         self.env.update(VCPKG_DISABLE_METRICS='1', VCPKG_MAX_CONCURRENCY=str(jobs),
                         CMAKE_BUILD_PARALLEL_LEVEL=str(jobs))
+        self._refresh_nuski_dir()
         if not self.windows:
             self.env.update(CC='/usr/bin/clang', CXX='/usr/bin/clang++')
             for extra_bin in ('/opt/homebrew/bin', '/opt/local/bin'):
                 if Path(extra_bin).is_dir() and extra_bin not in self.env.get('PATH', '').split(os.pathsep):
                     self.env['PATH'] = extra_bin + os.pathsep + self.env.get('PATH', '')
-        baseline = json.loads((ROOT / 'vcpkg.json').read_text())['builtin-baseline']
+        baseline = json.loads((ROOT / 'vcpkg.json').read_text(encoding='utf-8'))['builtin-baseline']
         limitations = ['Unsigned local build; no GitHub attestation']
         if self.arm64_only:
             limitations.append('Windows ARM64 cross-compiled and PE-audited only')
@@ -119,12 +165,12 @@ class Build:
         self.record = {
             'application': 'com.cyberfracture.aeris', 'target': target, 'verified': False,
             'version': re.search(r'project\(Aeris VERSION ([0-9.]+)',
-                                 (ROOT / 'CMakeLists.txt').read_text())[1],
+                                 (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8'))[1],
             'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
             'platform': platform.platform(), 'architecture': platform.machine(), 'compilerJobs': jobs,
             'started': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'vcpkgBaseline': baseline, 'vcpkgTriplet': self.triplet,
-            'vcpkgHostTriplet': self.triplet, 'qtVersion': QT_VERSION, 'aqtVersion': AQT_VERSION,
+            'vcpkgHostTriplet': self.triplet, 'uiToolkit': 'nuski',
             'syftVersion': SYFT_VERSION, 'checks': [],
             'limitations': limitations,
         }
@@ -142,6 +188,19 @@ class Build:
             self.record['checks'].append({'name': check, 'exit_code': process.returncode,
                                           'seconds': round(time.monotonic() - started, 2)})
         process.check_returncode()
+
+    def _refresh_nuski_dir(self):
+        self.nuski_dir = resolve_nuski_source_dir(self.nuski_arg, cache=self.cache)
+        if self.nuski_dir is not None:
+            self.env['NUSKI_SOURCE_DIR'] = str(self.nuski_dir)
+
+    def _nuski_cmake_args(self, posix=False):
+        if self.offline:
+            require_nuski_source_dir(self.nuski_dir)
+        if self.nuski_dir is None:
+            return []
+        value = self.nuski_dir.as_posix() if posix else str(self.nuski_dir)
+        return [f'-DNUSKI_SOURCE_DIR={value}']
 
     def msvc_env(self, arch):
         where = Path(os.environ.get('ProgramFiles(x86)', 'C:/Program Files (x86)')) / \
@@ -169,11 +228,13 @@ class Build:
             return
         label = 'windows' if self.windows else 'macos'
         seeds = sorted(Path(inputs_root).glob(f'*/artifacts/{label}-offline-seed.tar*'))
+        seeds += sorted(Path(inputs_root).glob('*/artifacts/nuski-offline-seed.tar*'))
         if not seeds:
             return
+        self.offline = True
         self.cache.mkdir(parents=True, exist_ok=True)
         baseline = self.record['vcpkgBaseline']
-        refresh_dirs = {'qtkeychain-source', f'vcpkg-{baseline}'}
+        refresh_dirs = {f'vcpkg-{baseline}', 'nuski'}
         for seed in seeds:
             print(f'Importing offline seed {seed} -> {self.cache}', flush=True)
             with tarfile.open(seed, 'r:*') as tar:
@@ -192,16 +253,18 @@ class Build:
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     tar.extract(member, self.cache, filter='tar')
+        self._refresh_nuski_dir()
 
     def _export_offline_seed(self):
         if not self.export_offline_seed:
             return
+        require_nuski_source_dir(self.nuski_dir)
         baseline = self.record['vcpkgBaseline']
         label = 'windows' if self.windows else 'macos'
         seed = self.out / f'{label}-offline-seed.tar'
         print(f'Exporting offline seed -> {seed}', flush=True)
         with tarfile.open(seed, 'w', dereference=False) as tar:
-            for rel in (f'vcpkg-{baseline}', 'vcpkg-binary', 'qtkeychain-source'):
+            for rel in (f'vcpkg-{baseline}', 'vcpkg-binary'):
                 src = self.cache / rel
                 if src.exists():
                     tar.add(src, arcname=rel)
@@ -215,6 +278,7 @@ class Build:
                 for item in sorted(dl_root.iterdir()):
                     if item.is_file() and (item.name.startswith('syft_') or item.name.startswith('nsis-')):
                         tar.add(item, arcname=f'downloads/{item.name}')
+            self.record['nuskiSeeded'] = add_nuski_to_tar(tar, self.nuski_dir)
 
     def tools(self):
         self._import_offline_seed()
@@ -266,72 +330,6 @@ class Build:
                         shutil.rmtree(vcpkg_clang_dir)
                     subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J',
                                     str(vcpkg_clang_dir), str(llvm_root)], check=True)
-
-    def qt(self):
-        self.qt_arm64_root = None
-        if self.windows:
-            prebuilt_x64 = Path('C:/BuildLab/qt/msvc2022_64')
-            prebuilt_arm64 = Path('C:/BuildLab/qt/msvc2022_arm64')
-            if (prebuilt_x64 / 'lib/cmake/Qt6/Qt6Config.cmake').is_file():
-                qt = prebuilt_x64
-                if self.all_arches or self.arm64_only:
-                    if not (prebuilt_arm64 / 'lib/cmake/Qt6/Qt6Config.cmake').is_file():
-                        raise RuntimeError('Missing prebuilt ARM64 Qt kit: ' + str(prebuilt_arm64))
-                    self.qt_arm64_root = prebuilt_arm64
-            else:
-                if self.all_arches or self.arm64_only:
-                    raise RuntimeError('ARM64 Windows builds require prebuilt C:/BuildLab/qt/msvc2022_arm64')
-                qt = self._install_aqt_qt()
-        else:
-            prebuilt_mac = Path.home() / 'BuildLab/qt/macos'
-            use_prebuilt = (prebuilt_mac / 'lib/cmake/Qt6/Qt6Config.cmake').is_file()
-            if use_prebuilt and self.universal:
-                qt_core = prebuilt_mac / 'lib/QtCore.framework/QtCore'
-                if qt_core.is_file():
-                    archs = subprocess.check_output(['lipo', '-archs', str(qt_core)], text=True).split()
-                    if not ({'x86_64', 'arm64'} <= set(archs)):
-                        use_prebuilt = False
-            if use_prebuilt:
-                qt = prebuilt_mac
-            else:
-                qt = self._install_aqt_qt()
-        self.env['QT_ROOT_DIR'] = str(qt)
-        self.env['CMAKE_PREFIX_PATH'] = str(qt)
-        self.env['PATH'] = str(qt / 'bin') + os.pathsep + self.env['PATH']
-        self.qt_root = qt
-
-    def _install_aqt_qt(self):
-        tools = self.cache / 'tools'
-        venv = tools / f'aqt-{AQT_VERSION}-py{sys.version_info.major}{sys.version_info.minor}'
-        python = venv / ('Scripts/python.exe' if self.windows else 'bin/python')
-        if not python.is_file():
-            self.run([sys.executable, '-m', 'venv', venv])
-        if not (venv / '.complete').is_file():
-            self.run([python, '-m', 'pip', 'install', f'aqtinstall=={AQT_VERSION}'])
-            (venv / '.complete').touch()
-        sdk = self.cache / f'qt-{QT_VERSION}-{self.target}'
-        qt = sdk / QT_VERSION / ('msvc2022_64' if self.windows else 'macos')
-        marker = sdk / '.complete'
-        if not marker.is_file():
-            archives = ['qtbase', 'qttools', 'qtsvg']
-            if self.windows:
-                archives += ['d3dcompiler_47', 'opengl32sw']
-            for attempt in range(3):
-                try:
-                    self.run([python, '-m', 'aqt', 'install-qt',
-                              'windows' if self.windows else 'mac', 'desktop', QT_VERSION,
-                              'win64_msvc2022_64' if self.windows else 'clang_64', '--outputdir', sdk,
-                              '--keep', '--archive-dest', self.cache / 'downloads/qt',
-                              '--archives', *archives])
-                    break
-                except subprocess.CalledProcessError:
-                    if attempt == 2:
-                        raise
-                    time.sleep(5)
-            if not (qt / 'lib/cmake/Qt6/Qt6Config.cmake').is_file():
-                raise RuntimeError('Qt installation incomplete: ' + str(qt))
-            marker.touch()
-        return qt
 
     def autotools(self):
         if self.windows:
@@ -408,59 +406,27 @@ class Build:
 
     def dependencies(self):
         self._prepare_vcpkg()
-        keychain_src = self.cache / 'qtkeychain-source'
         if not self.arm64_only:
             self._vcpkg_install(self.triplet, self.triplet, 'dependency-install')
-            args = [sys.executable, ROOT / 'scripts/build-keychain.py',
-                    '--prefix', 'build-deps/install', '--build-dir', 'build-deps/qtkeychain',
-                    '--source-dir', str(keychain_src), '--jobs', str(self.jobs)]
-            if not self.windows:
-                args += ['--arch', self.mac_host_arch]
-            self.run(args, 'qtkeychain-build')
 
         if self.all_arches or self.arm64_only:
             self._vcpkg_install('arm64-windows', 'x64-windows', 'dependency-install-arm64',
                                 install_root=ROOT / 'vcpkg_installed_arm64')
-            arm_env = self.msvc_env('arm64')
-            arm_env['QT_ROOT_DIR'] = str(self.qt_arm64_root)
-            arm_env['CMAKE_PREFIX_PATH'] = str(self.qt_arm64_root)
-            arm_env['PATH'] = str(self.qt_root / 'bin') + os.pathsep + arm_env['PATH']
-            self.arm64_env = arm_env
-            self.run([sys.executable, ROOT / 'scripts/build-keychain.py',
-                      '--prefix', 'build-deps/install-arm64',
-                      '--build-dir', 'build-deps/qtkeychain-arm64',
-                      '--source-dir', str(keychain_src),
-                      '--jobs', str(self.jobs),
-                      '--cmake-arg=-DCMAKE_SYSTEM_NAME=Windows',
-                      '--cmake-arg=-DCMAKE_SYSTEM_PROCESSOR=ARM64',
-                      '--cmake-arg=-DCMAKE_C_COMPILER=cl',
-                      '--cmake-arg=-DCMAKE_CXX_COMPILER=cl',
-                      f'--cmake-arg=-DQt6_DIR={(self.qt_arm64_root / "lib/cmake/Qt6").as_posix()}',
-                      f'--cmake-arg=-DQT_HOST_PATH={self.qt_root.as_posix()}'],
-                     'qtkeychain-build-arm64', env=arm_env)
+            self.arm64_env = self.msvc_env('arm64')
 
         if self.universal:
             self._vcpkg_install(self.mac_cross_triplet, self.triplet, 'dependency-install-cross',
                                 install_root=ROOT / 'vcpkg_installed_cross')
-            self.run([sys.executable, ROOT / 'scripts/build-keychain.py',
-                      '--prefix', 'build-deps/install-cross',
-                      '--build-dir', 'build-deps/qtkeychain-cross',
-                      '--source-dir', str(keychain_src),
-                      '--arch', self.mac_cross_arch, '--jobs', str(self.jobs)],
-                     'qtkeychain-build-cross')
-
-        self.record['qtKeychainRevision'] = subprocess.check_output(
-            ['git', '-C', keychain_src, 'rev-parse', 'HEAD'], text=True).strip()
 
     def build(self):
         if not self.arm64_only:
-            prefix = str(ROOT / 'build-deps/install') + ';' + str(self.qt_root)
             args = ['cmake', '-S', '.', '-B', 'build-release', '-G', 'Ninja',
                     '-DCMAKE_BUILD_TYPE=Release', f'-DCMAKE_TOOLCHAIN_FILE={self.toolchain}',
                     f'-DVCPKG_TARGET_TRIPLET={self.triplet}',
                     f'-DVCPKG_HOST_TRIPLET={self.triplet}', '-DVCPKG_MANIFEST_INSTALL=OFF',
                     f'-DVCPKG_OVERLAY_TRIPLETS={ROOT / "packaging/triplets"}',
-                    f'-DVCPKG_INSTALLED_DIR={ROOT / "vcpkg_installed"}', f'-DCMAKE_PREFIX_PATH={prefix}']
+                    f'-DVCPKG_INSTALLED_DIR={ROOT / "vcpkg_installed"}',
+                    *self._nuski_cmake_args()]
             if not self.windows:
                 args += [f'-DCMAKE_OSX_ARCHITECTURES={self.mac_host_arch}', '-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0']
             self.run(args, 'configure')
@@ -468,7 +434,7 @@ class Build:
             test_env = dict(self.env)
             if self.windows:
                 test_env['PATH'] = os.pathsep.join([str(ROOT / 'vcpkg_installed' / self.triplet / 'bin'),
-                    str(ROOT / 'build-deps/install/bin'), test_env['PATH']])
+                                                    test_env['PATH']])
             self.run(['ctest', '--test-dir', 'build-release', '--output-on-failure', '--output-junit',
                       self.out / f'ctest.{self.name}.xml'], 'native-ctest', env=test_env)
             ssh_session = bool(os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_CLIENT'))
@@ -485,26 +451,21 @@ class Build:
                                               'note': 'optional-over-ssh' if probe.returncode == 77 else 'ok'})
 
         if self.all_arches or self.arm64_only:
-            arm_prefix = (ROOT / 'build-deps/install-arm64').as_posix() + ';' + self.qt_arm64_root.as_posix()
             arm_args = ['cmake', '-S', '.', '-B', 'build-release-arm64', '-G', 'Ninja',
                         '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
                         '-DCMAKE_SYSTEM_NAME=Windows', '-DCMAKE_SYSTEM_PROCESSOR=ARM64',
                         '-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl',
-                        f'-DQt6_DIR={(self.qt_arm64_root / "lib/cmake/Qt6").as_posix()}',
-                        f'-DQt6Keychain_DIR={(ROOT / "build-deps/install-arm64/lib/cmake/Qt6Keychain").as_posix()}',
-                        f'-DQT_HOST_PATH={self.qt_root.as_posix()}',
                         f'-DCMAKE_TOOLCHAIN_FILE={self.toolchain.as_posix()}',
                         '-DVCPKG_TARGET_TRIPLET=arm64-windows',
                         '-DVCPKG_HOST_TRIPLET=x64-windows', '-DVCPKG_MANIFEST_INSTALL=OFF',
                         f'-DVCPKG_OVERLAY_TRIPLETS={(ROOT / "packaging/triplets").as_posix()}',
                         f'-DVCPKG_INSTALLED_DIR={(ROOT / "vcpkg_installed_arm64").as_posix()}',
-                        f'-DCMAKE_PREFIX_PATH={arm_prefix}']
+                        *self._nuski_cmake_args(posix=True)]
             self.run(arm_args, 'configure-arm64', env=self.arm64_env)
             self.run(['cmake', '--build', 'build-release-arm64', '--parallel', self.jobs],
                      'cross-build-arm64', env=self.arm64_env)
 
         if self.universal:
-            cross_prefix = str(ROOT / 'build-deps/install-cross') + ';' + str(self.qt_root)
             cross_args = ['cmake', '-S', '.', '-B', 'build-release-cross', '-G', 'Ninja',
                           '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
                           f'-DCMAKE_OSX_ARCHITECTURES={self.mac_cross_arch}', '-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0',
@@ -513,7 +474,7 @@ class Build:
                           f'-DVCPKG_HOST_TRIPLET={self.triplet}', '-DVCPKG_MANIFEST_INSTALL=OFF',
                           f'-DVCPKG_OVERLAY_TRIPLETS={ROOT / "packaging/triplets"}',
                           f'-DVCPKG_INSTALLED_DIR={ROOT / "vcpkg_installed_cross"}',
-                          f'-DCMAKE_PREFIX_PATH={cross_prefix}']
+                          *self._nuski_cmake_args()]
             self.run(cross_args, 'configure-cross')
             self.run(['cmake', '--build', 'build-release-cross', '--parallel', self.jobs],
                      'cross-build')
@@ -529,14 +490,11 @@ class Build:
                           'scripts/package-windows.ps1', '-Arch', 'arm64', '-Triplet', 'arm64-windows',
                           '-Makensis', self.env['AERIS_MAKENSIS'],
                           '-BuildDir', 'build-release-arm64',
-                          '-KeychainDir', 'build-deps/install-arm64',
                           '-VcpkgInstalledDir', 'vcpkg_installed_arm64',
-                          '-HostQtDir', str(self.qt_root),
                           '-SkipRuntimeSmoke'], 'windows-arm64-package-acceptance', env=self.arm64_env)
         elif self.universal:
             self.run(['bash', 'scripts/package-macos.sh', self.triplet], 'macos-host-bundle')
             cross_env = dict(self.env, BUILD_DIR='build-release-cross',
-                             KEYCHAIN_DIR='build-deps/install-cross',
                              VCPKG_INSTALLED_DIR='vcpkg_installed_cross')
             self.run(['bash', 'scripts/package-macos.sh', self.mac_cross_triplet, '--cross'],
                      'macos-cross-bundle', env=cross_env)
@@ -554,13 +512,8 @@ class Build:
             self.run([sys.executable, 'scripts/audit-macos.py', merged, '--arch', 'arm64'], 'macos-universal-audit-arm64')
             self.run(['codesign', '--verify', '--deep', '--strict', merged], 'macos-universal-codesign')
             clean_env = {k: v for k, v in self.env.items() if not k.startswith('DYLD_')}
-            clean_env.update(
-                PATH='/usr/bin:/bin:/usr/sbin:/sbin',
-                QT_QPA_PLATFORM='offscreen',
-                QT_PLUGIN_PATH=str(merged / 'Contents/PlugIns'),
-                QT_QPA_PLATFORM_PLUGIN_PATH=str(merged / 'Contents/PlugIns/platforms'),
-            )
-            self.run([merged / 'Contents/MacOS/aeris', '--smoke-test'], 'macos-universal-smoke-offscreen', env=clean_env)
+            clean_env['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'
+            self.run([merged / 'Contents/MacOS/aeris', '--smoke-test'], 'macos-universal-smoke', env=clean_env)
             if self.mac_arm64 and subprocess.run(['arch', '-x86_64', '/usr/bin/true'],
                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
                 self.run(['arch', '-x86_64', merged / 'Contents/MacOS/aeris', '--smoke-test'],
@@ -583,17 +536,8 @@ class Build:
             try:
                 mounted_app = mount / 'Aeris.app'
                 self.run(['codesign', '--verify', '--deep', '--strict', mounted_app])
-                mounted_offscreen = dict(clean_env, QT_QPA_PLATFORM='offscreen',
-                                         QT_PLUGIN_PATH=str(mounted_app / 'Contents/PlugIns'),
-                                         QT_QPA_PLATFORM_PLUGIN_PATH=str(mounted_app / 'Contents/PlugIns/platforms'))
                 self.run([mounted_app / 'Contents/MacOS/aeris', '--smoke-test'],
-                         'macos-universal-dmg-smoke-offscreen', env=mounted_offscreen)
-                cocoa_env = dict(mounted_offscreen, QT_QPA_PLATFORM='cocoa')
-                cocoa = subprocess.run([str(mounted_app / 'Contents/MacOS/aeris'), '--smoke-test'],
-                                       cwd=ROOT, env=cocoa_env)
-                self.record['checks'].append({'name': 'macos-universal-dmg-smoke-cocoa', 'exit_code': cocoa.returncode})
-                if cocoa.returncode != 0 and not self.mac_arm64:
-                    cocoa.check_returncode()
+                         'macos-universal-dmg-smoke', env=clean_env)
             finally:
                 subprocess.run(['hdiutil', 'detach', str(mount)], check=False)
         else:
@@ -602,14 +546,13 @@ class Build:
     def execute(self):
         try:
             self.tools()
-            self.qt()
             self.autotools()
             self.dependencies()
             self._export_offline_seed()
             self.build()
             self.package()
             dep_dir = 'build-release-arm64' if self.arm64_only else 'build-release'
-            self.record['dependencies'] = json.loads((ROOT / dep_dir / 'dependencies.json').read_text())
+            self.record['dependencies'] = json.loads((ROOT / dep_dir / 'dependencies.json').read_text(encoding='utf-8'))
             self.record['verified'] = True
         except Exception as error:
             self.record['error'] = str(error)
@@ -632,8 +575,12 @@ def main():
     parser.add_argument('--jobs', type=int, help='Compiler jobs (default: Windows 2, macOS x64 1, macOS arm64 8)')
     parser.add_argument('--all-arches', action='store_true', help='Also cross-build Windows ARM64 packages on windows-x64')
     parser.add_argument('--arm64-only', action='store_true', help='Build only Windows ARM64 packages using cached/seeded x64 host tools')
-    parser.add_argument('--export-offline-seed', action='store_true', help='Export vcpkg checkout, downloads, binary cache, and qtkeychain source for offline VM jobs')
+    parser.add_argument('--offline', action='store_true',
+                        help='Require local Nuski sources even when no offline seed is imported')
+    parser.add_argument('--export-offline-seed', action='store_true', help='Export vcpkg checkout, downloads, and binary cache for offline VM jobs')
     parser.add_argument('--universal', action='store_true', help='Build both x86_64 and arm64 slices and merge universal DMG on macOS')
+    parser.add_argument('--nuski', type=Path,
+                        help='Path to Nuski source tree (overrides NUSKI_SOURCE_DIR and sibling ../nuski)')
     args = parser.parse_args()
     expected = 'win32' if args.target == 'windows-x64' else 'darwin'
     expected_arches = ('arm64', 'aarch64') if args.target == 'macos-arm64' else ('x86_64', 'amd64')
@@ -645,7 +592,8 @@ def main():
         parser.error('--jobs must be positive')
     os.chdir(ROOT)
     Build(args.target, jobs, all_arches=args.all_arches, universal=args.universal,
-          arm64_only=args.arm64_only, export_offline_seed=args.export_offline_seed).execute()
+          arm64_only=args.arm64_only, export_offline_seed=args.export_offline_seed,
+          nuski_dir=args.nuski, offline=args.offline).execute()
 
 
 if __name__ == '__main__':

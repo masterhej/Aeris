@@ -24,12 +24,17 @@ work="$root/build-$distro/$version"
 mkdir -p "$work" "$out"
 cp "$source_archive" "$work/aeris-v$version-source.tar.gz"
 sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$source_sha/g" packaging/aur/PKGBUILD.in > "$work/PKGBUILD"
+extra_podman_args=()
+if [[ -n "${NUSKI_SOURCE_DIR:-}" && -f "${NUSKI_SOURCE_DIR}/CMakeLists.txt" ]]; then
+  extra_podman_args+=(-v "$(realpath "$NUSKI_SOURCE_DIR"):/nuski-src:ro" -e NUSKI_SOURCE_DIR=/nuski-src)
+fi
 podman pull "$image"
 podman image inspect "$image" > "$work/container-image.json"
 image_id=$(podman image inspect --format '{{.Id}}' "$image")
 # build-$distro may be a symlink to station storage, so mount its real path.
 # The Artix host's conmon lacks journald support, so use a file log driver.
 podman run --rm --log-driver k8s-file --userns=keep-id --user 0 -v "$(realpath "$work"):/aeris-work" \
+  ${extra_podman_args[@]+"${extra_podman_args[@]}"} \
   -e AERIS_UID="$(id -u)" -e AERIS_VERSION="$version" -e AERIS_REPOSITORIES="$repositories" \
   "$image_id" bash -euo pipefail -c '
     # Reject any image configured with nonstandard repositories.
@@ -37,7 +42,7 @@ podman run --rm --log-driver k8s-file --userns=keep-id --user 0 -v "$(realpath "
     while read -r repository; do
       case " $AERIS_REPOSITORIES " in *" $repository "*) ;; *) echo "Unexpected repository: $repository" >&2; exit 2;; esac
     done <<< "$configured"
-    pacman -Syu --noconfirm --needed base-devel cmake ninja pkgconf qt6-base qtkeychain-qt6 \
+    pacman -Syu --noconfirm --needed base-devel cmake ninja pkgconf python git \
       openssl libsodium libzip zxing-cpp
     builder=$(getent passwd "$AERIS_UID" | cut -d: -f1) || true
     if [[ -z "$builder" ]]; then

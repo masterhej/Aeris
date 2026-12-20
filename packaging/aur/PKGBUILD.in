@@ -5,18 +5,32 @@ pkgrel=1
 pkgdesc='Native desktop viewer for phone authenticator exports'
 arch=('x86_64' 'aarch64')
 url='https://github.com/masterhej/Aeris'
-license=('MIT')
-depends=('glibc' 'libgcc' 'libstdc++' 'qt6-base' 'qtkeychain-qt6' 'openssl' 'libsodium' 'libzip' 'zxing-cpp')
-makedepends=('cmake' 'ninja' 'pkgconf')
-optdepends=('qt6-wayland: Wayland platform integration')
+license=('GPL-3.0-only')
+depends=('glibc' 'libgcc' 'libstdc++' 'openssl' 'libsodium' 'libzip' 'zxing-cpp')
+makedepends=('cmake' 'ninja' 'pkgconf' 'python' 'git')
+optdepends=(
+  'wayland: Wayland display support'
+  'libxcb: X11 display support'
+  'xdg-desktop-portal: native file chooser dialogs'
+)
 source=("https://github.com/masterhej/Aeris/releases/download/v${pkgver}/aeris-v${pkgver}-source.tar.gz")
 sha256sums=('@SHA256@')
 build() {
-  cmake -S "aeris-${pkgver}" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  local cmake_args=(
+    -S "aeris-${pkgver}"
+    -B build
+    -G Ninja
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_INSTALL_PREFIX=/usr
+  )
+  if [[ -n "${NUSKI_SOURCE_DIR:-}" ]]; then
+    cmake_args+=(-DNUSKI_SOURCE_DIR="${NUSKI_SOURCE_DIR}")
+  fi
+  cmake "${cmake_args[@]}"
   cmake --build build
 }
 check() {
-  QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+  ctest --test-dir build --output-on-failure
 }
 package() {
   # zxing-cpp keeps its SONAME (libZXing.so.4) across 3.x releases, so only

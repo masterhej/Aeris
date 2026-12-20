@@ -3,7 +3,8 @@
 
 With an archive, rebuild selfh.st PNGs from the pinned upstream tarball.
 Without an archive, refresh aliases and supplemental artwork in the existing catalog.
-No network access is performed. Normal builds use the prepared PNGs and catalog.
+No network access is performed. Normal builds pack the prepared PNGs and catalog
+into brands.pak via scripts/pack-brands.py at CMake build time.
 """
 import argparse
 import hashlib
@@ -91,11 +92,7 @@ def refresh(catalog):
     catalog['icons'] = records
     write_changed(ROOT / 'assets/brands/catalog.json',
                   (json.dumps(catalog, ensure_ascii=False, indent=2) + '\n').encode())
-    files = ['catalog.json'] + [row['id'] + '.png' for row in records]
-    resource = '<RCC><qresource prefix="/brands">\n' + ''.join(
-        f'<file alias="{name}">brands/{name}</file>\n' for name in files) + '</qresource></RCC>\n'
-    write_changed(ROOT / 'assets/brands.qrc', resource.encode())
-    print(f'Prepared {len(records)} icons')
+    print(f'Prepared {len(records)} icons (pack into brands.pak via scripts/pack-brands.py or CMake)')
 
 
 def main():

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Verify native slices and that every non-system Mach-O dependency is bundled."""
+"""Verify native slices, zero Qt linkages, brands.pak staging, and bundled Mach-O dependencies."""
 import argparse
 from pathlib import Path
+import re
 import subprocess
+
+QT_PATTERN = re.compile(r'(?:^|/)(?:libqt|qt[0-9a-z_]*\.framework|libqt[0-9]*keychain)', re.IGNORECASE)
 
 
 def rpaths(path):
@@ -40,8 +43,16 @@ def bundled_dependency(dependency, loader, executable, app, search_paths):
 
 def audit(app, arch=None):
     executable = app / 'Contents/MacOS/aeris'
+    if not executable.is_file():
+        raise SystemExit(f'Missing executable: {executable}')
+    brands_pak = app / 'Contents/Resources/brands.pak'
+    if not brands_pak.is_file():
+        raise SystemExit(f'Missing brands.pak in bundle: {brands_pak}')
     inherited = [expand(path, executable, executable) for path in rpaths(executable)]
     for path in app.rglob('*'):
+        rel = path.relative_to(app).as_posix()
+        if QT_PATTERN.search(rel):
+            raise SystemExit(f'Unexpected Qt artifact in bundle: {rel}')
         if not path.is_file() or path.is_symlink():
             continue
         if 'Mach-O' not in subprocess.check_output(['file', '-b', str(path)], text=True):
@@ -54,6 +65,8 @@ def audit(app, arch=None):
             if line.endswith(':'):
                 continue
             dependency = line.strip().split(' (')[0]
+            if QT_PATTERN.search(dependency):
+                raise SystemExit(f'Unexpected Qt dependency in {path}: {dependency}')
             if not bundled_dependency(dependency, path, executable, app, search):
                 raise SystemExit(f'Unbundled dependency in {path}: {dependency}')
 

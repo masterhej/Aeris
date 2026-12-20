@@ -2,9 +2,7 @@ param([Parameter(Mandatory=$true)][string]$Arch,
       [Parameter(Mandatory=$true)][string]$Triplet,
       [string]$Makensis = $env:AERIS_MAKENSIS,
       [string]$BuildDir = 'build-release',
-      [string]$KeychainDir = 'build-deps/install',
       [string]$VcpkgInstalledDir = 'vcpkg_installed',
-      [string]$HostQtDir = '',
       [switch]$SkipRuntimeSmoke)
 $ErrorActionPreference = 'Stop'
 if (!$Makensis) {
@@ -20,40 +18,12 @@ cmake --install $BuildDir --prefix $stage
 if ($LASTEXITCODE) { throw 'Install failed' }
 $bin = Join-Path $stage 'bin'
 Copy-Item "$VcpkgInstalledDir/$Triplet/bin/*.dll" $bin
-Copy-Item "$KeychainDir/bin/*.dll" $bin
-if (!(Test-Path "$bin/qt6keychain.dll")) { throw 'QtKeychain DLL was not staged' }
-# Aeris links Qt Widgets. Deploy that SDK module and its plugins directly:
-# scanning aeris.exe mistakes the separate qt6keychain.dll for an SDK module.
-if ($Arch -eq 'arm64' -and $HostQtDir) {
-    $hostQtPaths = Join-Path $PWD "$BuildDir/host-qtpaths"
-    if (Test-Path $hostQtPaths) { Remove-Item -Recurse -Force $hostQtPaths }
-    New-Item -ItemType Directory -Force $hostQtPaths | Out-Null
-    Copy-Item "$HostQtDir/bin/qtpaths.exe" "$hostQtPaths/qtpaths.exe"
-    Copy-Item "$HostQtDir/bin/Qt6Core.dll" "$hostQtPaths/Qt6Core.dll"
-    $qtPrefix = ($env:QT_ROOT_DIR -replace '\\', '/')
-    Set-Content -Path "$hostQtPaths/qt.conf" -Value "[Paths]`nPrefix=$qtPrefix" -Encoding Ascii
-    & "$HostQtDir/bin/windeployqt.exe" --release --no-translations --no-compiler-runtime --no-system-dxc-compiler --qtpaths "$hostQtPaths/qtpaths.exe" --widgets --dir $bin "$env:QT_ROOT_DIR/bin/Qt6Widgets.dll"
-    if ($LASTEXITCODE) { throw 'Qt ARM64 deployment failed' }
-    foreach ($icuName in @('icu.dll', 'icuuc.dll', 'icuin.dll')) {
-        $stagedIcu = Join-Path $bin $icuName
-        if (Test-Path $stagedIcu) {
-            $sysIcu = Join-Path "$env:SystemRoot/System32" $icuName
-            if ((Test-Path $sysIcu) -and ((Get-FileHash $stagedIcu).Hash -eq (Get-FileHash $sysIcu).Hash)) {
-                Remove-Item -Force $stagedIcu
-            }
-        }
-    }
-    if ($env:WindowsSdkDir -and $env:WindowsSDKVersion) {
-        $sdkArm64 = Join-Path (Join-Path (Join-Path $env:WindowsSdkDir 'bin') $env:WindowsSDKVersion.TrimEnd('\')) 'arm64'
-        foreach ($dxc in @('dxcompiler.dll', 'dxil.dll')) {
-            $srcDxc = Join-Path $sdkArm64 $dxc
-            if (Test-Path $srcDxc) { Copy-Item $srcDxc $bin }
-        }
-    }
-} else {
-    windeployqt --release --no-translations --no-compiler-runtime --widgets --dir $bin "$env:QT_ROOT_DIR/bin/Qt6Widgets.dll"
-    if ($LASTEXITCODE) { throw 'Qt deployment failed' }
+$brandsDest = Join-Path $stage 'share/aeris/brands.pak'
+if (!(Test-Path $brandsDest) -and (Test-Path "$BuildDir/brands.pak")) {
+    New-Item -ItemType Directory -Force (Split-Path $brandsDest) | Out-Null
+    Copy-Item "$BuildDir/brands.pak" $brandsDest
 }
+if (!(Test-Path $brandsDest)) { throw "brands.pak was not staged at $brandsDest" }
 # Use Microsoft's redistributable directory for application-local deployment.
 # A redistributable installer alone does not make a per-user/portable app runnable.
 $crtArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'x64' }
@@ -63,7 +33,11 @@ $crt = Get-ChildItem -Directory (Join-Path $env:VCToolsRedistDir $crtArch) -Filt
 if (!$crt) { throw "MSVC CRT redistributable folder missing under $env:VCToolsRedistDir$crtArch" }
 if (!(Test-Path "$crt/vcruntime140.dll")) { throw "MSVC redistributable DLLs missing: $crt" }
 Copy-Item "$crt/*.dll" $bin
-Copy-Item "$env:QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" "$bin/platforms/"
+# Reject any stale Qt or QtKeychain DLLs in the staged package.
+$qtDlls = Get-ChildItem -Path $stage -Recurse -File | Where-Object { $_.Name -match '^(Qt\d|qt\d*keychain|qoffscreen|qwindows).*\.dll$' }
+if ($qtDlls) {
+    throw "Unexpected Qt DLLs staged: $($qtDlls.Name -join ', ')"
+}
 # Verify every staged PE binary matches the target architecture.
 $expectedMachine = if ($Arch -eq 'arm64') { 0xaa64 } else { 0x8664 }
 foreach ($pe in Get-ChildItem -Path $stage -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' }) {
@@ -94,7 +68,11 @@ Copy-Item LICENSE, THIRD_PARTY_NOTICES.md $stage
 python scripts/normalize-dependencies.py "$BuildDir/dependencies.json" "$VcpkgInstalledDir/$Triplet"
 if ($LASTEXITCODE) { throw 'Dependency metadata failed' }
 Copy-Item "$BuildDir/dependencies.json" "$stage/share/aeris/dependencies.json"
-python scripts/licenses.py "$stage/licenses" --vcpkg "$VcpkgInstalledDir/$Triplet" --qt "$env:QT_ROOT_DIR"
+$licenseArgs = @("$stage/licenses", '--vcpkg', "$VcpkgInstalledDir/$Triplet")
+if ($env:NUSKI_SOURCE_DIR -and (Test-Path $env:NUSKI_SOURCE_DIR)) {
+    $licenseArgs += @('--nuski', $env:NUSKI_SOURCE_DIR)
+}
+python scripts/licenses.py @licenseArgs
 if ($LASTEXITCODE) { throw 'License collection failed' }
 syft "dir:$stage" -o "spdx-json=release-assets/aeris_windows_$Arch.sbom.json"
 if ($LASTEXITCODE) { throw 'SBOM generation failed' }
@@ -108,30 +86,21 @@ $extracted = Join-Path $PWD "$BuildDir/smoke-portable"
 if (Test-Path $extracted) { Remove-Item -Recurse -Force $extracted }
 Expand-Archive "release-assets/aeris_windows_$Arch.zip" $extracted -Force
 if (!(Test-Path "$extracted/bin/aeris.exe")) { throw 'Extracted portable ZIP missing bin/aeris.exe' }
-function Test-PackagedApp([string]$Application, [string]$Platform) {
+if (!(Test-Path "$extracted/share/aeris/brands.pak")) { throw 'Extracted portable ZIP missing share/aeris/brands.pak' }
+function Test-PackagedApp([string]$Application) {
     $savedPath = $env:Path
-    $savedPlatform = $env:QT_QPA_PLATFORM
-    $savedPlugins = $env:QT_PLUGIN_PATH
-    $savedPlatformPlugins = $env:QT_QPA_PLATFORM_PLUGIN_PATH
     try {
-        # Verify deployed DLLs/plugins without the SDK or vcpkg on PATH.
+        # Verify deployed DLLs without vcpkg or toolchains on PATH.
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-        $env:QT_QPA_PLATFORM = $Platform
-        $env:QT_PLUGIN_PATH = Split-Path $Application
-        $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path (Split-Path $Application) 'platforms'
         $p = Start-Process $Application -ArgumentList '--smoke-test' -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "Packaged $Platform app smoke test failed: $($p.ExitCode)" }
+        if ($p.ExitCode -ne 0) { throw "Packaged app smoke test failed: $($p.ExitCode)" }
     } finally {
         $env:Path = $savedPath
-        $env:QT_QPA_PLATFORM = $savedPlatform
-        $env:QT_PLUGIN_PATH = $savedPlugins
-        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $savedPlatformPlugins
     }
 }
 $runSmoke = (-not $SkipRuntimeSmoke) -and (-not ($Arch -eq 'arm64' -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64'))
 if ($runSmoke) {
-    Test-PackagedApp "$extracted/bin/aeris.exe" 'offscreen'
-    Test-PackagedApp "$extracted/bin/aeris.exe" 'windows'
+    Test-PackagedApp "$extracted/bin/aeris.exe"
 }
 $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(Aeris VERSION ([0-9.]+)').Matches.Groups[1].Value
 $uninstallManifest = Join-Path $PWD "$BuildDir/uninstall-files.nsh"
@@ -145,9 +114,9 @@ if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
 $p = Start-Process $installer -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw 'Installer smoke test failed' }
 if (!(Test-Path "$installDir/bin/aeris.exe")) { throw 'Installer did not install bin/aeris.exe' }
+if (!(Test-Path "$installDir/share/aeris/brands.pak")) { throw 'Installer did not install share/aeris/brands.pak' }
 if ($runSmoke) {
-    Test-PackagedApp "$installDir/bin/aeris.exe" 'offscreen'
-    Test-PackagedApp "$installDir/bin/aeris.exe" 'windows'
+    Test-PackagedApp "$installDir/bin/aeris.exe"
 }
 $retained = Join-Path $installDir 'unrelated-file.txt'
 'Synthetic unrelated file; uninstall must preserve it.' | Set-Content $retained

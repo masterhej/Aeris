@@ -1,41 +1,52 @@
 #pragma once
 #include "core/entry.h"
-#include <QStringList>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace aeris {
+
 class CredentialStore {
   public:
     virtual ~CredentialStore() = default;
-    virtual SecretPtr read(const QString &id) = 0;
-    virtual void write(const QString &id, const QByteArray &key) = 0;
-    virtual void remove(const QString &id) = 0;
+    virtual SecretPtr read(std::string_view id) = 0;
+    virtual void write(std::string_view id, ByteView key) = 0;
+    virtual void remove(std::string_view id) = 0;
 };
+
 class SystemCredentials final : public CredentialStore {
   public:
-    SecretPtr read(const QString &id) override;
-    void write(const QString &id, const QByteArray &key) override;
-    void remove(const QString &id) override;
+    SecretPtr read(std::string_view id) override;
+    void write(std::string_view id, ByteView key) override;
+    void remove(std::string_view id) override;
 };
+
 class SnapshotFiles {
   public:
     virtual ~SnapshotFiles() = default;
-    virtual QByteArray read(const QString &name) = 0;
-    virtual void write(const QString &name, const QByteArray &data) = 0;
-    virtual void remove(const QString &name) = 0;
+    virtual Bytes read(std::string_view name) = 0;
+    virtual void write(std::string_view name, ByteView data) = 0;
+    virtual void remove(std::string_view name) = 0;
 };
+
 class DiskFiles final : public SnapshotFiles {
   public:
-    explicit DiskFiles(QString directory);
-    QByteArray read(const QString &name) override;
-    void write(const QString &name, const QByteArray &data) override;
-    void remove(const QString &name) override;
+    explicit DiskFiles(std::filesystem::path directory);
+    Bytes read(std::string_view name) override;
+    void write(std::string_view name, ByteView data) override;
+    void remove(std::string_view name) override;
 
   private:
-    QString directory_;
+    std::filesystem::path directory_;
 };
+
 struct VaultResult {
     Entries entries;
-    QString warning;
+    std::string warning;
 };
+
 class VaultStore final {
   public:
     VaultStore(std::shared_ptr<CredentialStore> credentials, std::shared_ptr<SnapshotFiles> files);
@@ -47,8 +58,9 @@ class VaultStore final {
     std::shared_ptr<CredentialStore> credentials_;
     std::shared_ptr<SnapshotFiles> files_;
     void recover();
-    QString activeId();
-    void journal(const QString &oldId, const QString &newId, bool deleting = false);
-    void retire(const QStringList &ids, const QString &keep);
+    std::string activeId();
+    void journal(std::string_view oldId, std::string_view newId, bool deleting = false);
+    void retire(const std::vector<std::string> &ids, std::string_view keep);
 };
+
 } // namespace aeris

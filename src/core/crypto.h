@@ -1,42 +1,72 @@
 #pragma once
-#include <QByteArray>
-#include <QString>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace aeris {
-void wipe(QByteArray &bytes);
+
+using Bytes = std::vector<std::uint8_t>;
+using ByteView = std::span<const std::uint8_t>;
+
+void wipe(Bytes &bytes);
+void wipe(std::string &text);
+
+inline ByteView asBytes(std::string_view text) {
+    return {reinterpret_cast<const std::uint8_t *>(text.data()), text.size()};
+}
+
+inline Bytes toBytes(std::string_view text) {
+    const auto view = asBytes(text);
+    return {view.begin(), view.end()};
+}
+
+inline std::string_view asStringView(ByteView bytes) {
+    return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+}
+
 class Secret final {
   public:
-    explicit Secret(QByteArray bytes) : bytes_(std::move(bytes)) {
-        bytes_.detach();
-    }
+    explicit Secret(Bytes bytes) : bytes_(std::move(bytes)) {}
     ~Secret() {
         wipe(bytes_);
     }
     Secret(const Secret &) = delete;
     Secret &operator=(const Secret &) = delete;
-    const QByteArray &bytes() const {
+    const Bytes &bytes() const {
+        return bytes_;
+    }
+    ByteView view() const {
         return bytes_;
     }
 
   private:
-    QByteArray bytes_;
+    Bytes bytes_;
 };
+
 using SecretPtr = std::shared_ptr<const Secret>;
-SecretPtr secret(QByteArray bytes);
+SecretPtr secret(Bytes bytes);
+SecretPtr secretFromString(std::string text);
+
 namespace crypto {
-QByteArray random(int size);
-QByteArray base32(const QString &text);
-QByteArray base64(const QString &text);
-QByteArray hex(const QString &text);
-QByteArray hmac(const QByteArray &key, const QByteArray &data, const QString &algorithm);
-QByteArray hash(const QByteArray &data);
-SecretPtr pbkdf(const QByteArray &password, const QByteArray &salt, int iterations, const QString &algorithm);
-SecretPtr scrypt(const QByteArray &password, const QByteArray &salt, quint64 n, quint64 r, quint64 p);
-SecretPtr argon(const QByteArray &password, const QByteArray &salt, quint64 ops, quint64 memory);
-QByteArray seal(const QByteArray &plain, const QByteArray &key, const QByteArray &nonce,
-                const QByteArray &aad = {});
-QByteArray open(const QByteArray &cipher, const QByteArray &key, const QByteArray &nonce,
-                const QByteArray &aad = {});
-QByteArray enteOpen(const QByteArray &cipher, const QByteArray &key, const QByteArray &header);
+
+Bytes random(std::size_t size);
+Bytes base32(std::string_view text);
+Bytes base64(std::string_view text);
+std::string toBase64(ByteView data);
+Bytes hex(std::string_view text);
+std::string toHex(ByteView data);
+Bytes hmac(ByteView key, ByteView data, std::string_view algorithm);
+Bytes hash(ByteView data);
+SecretPtr pbkdf(ByteView password, ByteView salt, int iterations, std::string_view algorithm);
+SecretPtr scrypt(ByteView password, ByteView salt, std::uint64_t n, std::uint64_t r, std::uint64_t p);
+SecretPtr argon(ByteView password, ByteView salt, std::uint64_t ops, std::uint64_t memory);
+Bytes seal(ByteView plain, ByteView key, ByteView nonce, ByteView aad = {});
+Bytes open(ByteView cipher, ByteView key, ByteView nonce, ByteView aad = {});
+Bytes enteOpen(ByteView cipher, ByteView key, ByteView header);
+
 } // namespace crypto
 } // namespace aeris

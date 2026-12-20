@@ -1,7 +1,7 @@
 {
-  "Qt-LGPL-3.0.txt": "https://raw.githubusercontent.com/qt/qtbase/v6.10.2/LICENSES/LGPL-3.0-only.txt",
-  "Qt-GPL-3.0.txt": "https://raw.githubusercontent.com/qt/qtbase/v6.10.2/LICENSES/GPL-3.0-only.txt",
-  "QtKeychain-BSD.txt": "https://raw.githubusercontent.com/frankosterfeld/qtkeychain/e86bc3cbb50b172be61ed857803a372412b6ad85/COPYING",
+  "Nuski-GPL-3.0.txt": "https://raw.githubusercontent.com/cyberfracture/nuski/main/LICENSE",
+  "LicenseRef-Nuski-Commercial.txt": "https://raw.githubusercontent.com/cyberfracture/nuski/main/LICENSES/LicenseRef-Nuski-Commercial.txt",
+  "Unicode-3.0.txt": "https://raw.githubusercontent.com/cyberfracture/nuski/main/LICENSES/Unicode-3.0.txt",
   "OpenSSL-Apache.txt": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.10/LICENSE.txt",
   "libsodium-ISC.txt": "https://raw.githubusercontent.com/jedisct1/libsodium/1.0.22-RELEASE/LICENSE",
   "libzip-BSD.txt": "https://raw.githubusercontent.com/nih-at/libzip/v1.11.4/LICENSE",

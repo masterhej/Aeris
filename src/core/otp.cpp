@@ -1,38 +1,60 @@
 #include "otp.h"
 #include "error.h"
-#include <QDateTime>
-#include <QtEndian>
+#include <array>
+#include <chrono>
+#include <utility>
+
 namespace aeris {
+
 OtpEngine::OtpEngine(Clock clock) : clock_(std::move(clock)) {
     if (!clock_)
-        clock_ = [] { return QDateTime::currentSecsSinceEpoch(); };
+        clock_ = [] {
+            using namespace std::chrono;
+            return floor<seconds>(system_clock::now().time_since_epoch()).count();
+        };
 }
+
 Code OtpEngine::current(const Entry &e) const {
     return at(e, clock_());
 }
-static QString steam(quint32 value) {
-    const QString alphabet = "23456789BCDFGHJKMNPQRTVWXY";
-    QString out;
+
+static std::string steam(std::uint32_t value) {
+    constexpr std::string_view alphabet = "23456789BCDFGHJKMNPQRTVWXY";
+    std::string out;
     for (int i = 0; i < 5; ++i) {
-        out += alphabet.at(value % 26);
-        value /= 26;
+        out += alphabet[value % alphabet.size()];
+        value /= alphabet.size();
     }
     return out;
 }
-Code OtpEngine::at(const Entry &e, qint64 seconds) {
-    require(seconds >= 0, "System clock is before the Unix epoch.");
-    QByteArray counter(8, '\0');
-    qToBigEndian<quint64>(quint64(seconds / e.period), counter.data());
-    auto mac = crypto::hmac(e.key->bytes(), counter, e.algorithm);
-    const auto offset = quint8(mac.back()) & 15;
-    const quint32 value = qFromBigEndian<quint32>(mac.constData() + offset) & 0x7fffffff;
+
+static std::uint32_t truncateMac(const Entry &e, std::uint64_t step) {
+    std::array<std::uint8_t, 8> counter;
+    for (auto it = counter.rbegin(); it != counter.rend(); ++it) {
+        *it = static_cast<std::uint8_t>(step);
+        step >>= 8;
+    }
+    auto mac = crypto::hmac(e.key->view(), counter, e.algorithm);
+    const auto offset = mac.back() & 15u;
+    std::uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        value = (value << 8) | mac[offset + i];
     wipe(mac);
-    if (e.type == TokenType::Steam)
-        return {steam(value), e.period - int(seconds % e.period)};
-    quint64 modulus = 1;
-    for (int i = 0; i < e.digits; ++i)
-        modulus *= 10;
-    return {QString::number(value % modulus).rightJustified(e.digits, '0'),
-            e.period - int(seconds % e.period)};
+    return value & 0x7fffffffu;
 }
+
+Code OtpEngine::at(const Entry &e, std::int64_t seconds) {
+    require(seconds >= 0, "System clock is before the Unix epoch.");
+    auto value = truncateMac(e, static_cast<std::uint64_t>(seconds / e.period));
+    const int remaining = e.period - static_cast<int>(seconds % e.period);
+    if (e.type == TokenType::Steam)
+        return {steam(value), remaining};
+    std::string text(e.digits, '0');
+    for (auto it = text.rbegin(); it != text.rend(); ++it) {
+        *it = static_cast<char>('0' + value % 10);
+        value /= 10;
+    }
+    return {std::move(text), remaining};
+}
+
 } // namespace aeris

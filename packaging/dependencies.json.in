@@ -1,18 +1,18 @@
 {
   "Aeris": {
     "version": "@PROJECT_VERSION@",
-    "license": "MIT",
+    "license": "GPL-3.0-only",
     "source": "https://github.com/masterhej/Aeris"
   },
-  "Qt6": {
-    "version": "@Qt6Core_VERSION@",
-    "license": "LGPL-3.0-only",
-    "source": "https://download.qt.io/archive/qt/"
+  "Nuski": {
+    "version": "@Nuski_VERSION@",
+    "license": "GPL-3.0-only OR LicenseRef-Nuski-Commercial",
+    "source": "https://github.com/cyberfracture/nuski"
   },
-  "QtKeychain": {
-    "version": "@Qt6Keychain_VERSION@",
-    "license": "BSD-3-Clause",
-    "source": "https://github.com/frankosterfeld/qtkeychain"
+  "Unicode-Data-Tables": {
+    "version": "16.0.0",
+    "license": "Unicode-3.0",
+    "source": "https://www.unicode.org/copyright.html"
   },
   "openssl": {
     "version": "@OPENSSL_VERSION@",

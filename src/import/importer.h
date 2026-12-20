@@ -1,31 +1,46 @@
 #pragma once
 #include "core/entry.h"
 #include "core/error.h"
-#include <QStringList>
+#include <cstddef>
+#include <filesystem>
+#include <span>
+#include <string>
+#include <vector>
+
 namespace aeris {
+
 struct Unsupported {
-    QString label;
-    QString reason;
+    std::string label;
+    std::string reason;
 };
+
 struct ImportResult {
     Entries entries;
-    QString source;
-    QVector<Unsupported> unsupported;
+    std::string source;
+    std::vector<Unsupported> unsupported;
 };
+
 enum class FormatHint { Auto, AndOtpCurrent, AndOtpLegacy };
+
 struct ImportOptions {
     SecretPtr password;
     FormatHint hint = FormatHint::Auto;
 };
+
 struct ImportFile {
-    QByteArray data;
+    Bytes data;
     bool image = false;
 };
+
 class Importer final {
   public:
-    static constexpr qsizetype MaxFile = 16 * 1024 * 1024;
-    static constexpr qsizetype MaxEntries = 10000;
-    static ImportResult parse(const QVector<ImportFile> &files, const ImportOptions &options = {});
-    static ImportResult read(const QStringList &paths, const ImportOptions &options = {});
+    static constexpr std::size_t MaxFile = 16 * 1024 * 1024;
+    static constexpr std::size_t MaxEntries = 10000;
+    static ImportResult parse(std::span<const ImportFile> files, const ImportOptions &options = {});
+    static ImportResult read(const std::vector<std::filesystem::path> &paths,
+                             const ImportOptions &options = {});
+    static ImportResult readPaths(const std::vector<std::string> &paths,
+                                  const ImportOptions &options = {});
 };
+
 } // namespace aeris

@@ -12,9 +12,9 @@
 
 <p align="center">
   <a href="#build-from-source"><img src="https://img.shields.io/badge/C%2B%2B-20-327bc4?style=flat-square" alt="C++20"></a>
-  <a href="#build-from-source"><img src="https://img.shields.io/badge/Qt-6_Widgets-41a65c?style=flat-square" alt="Qt 6 Widgets"></a>
+  <a href="#build-from-source"><img src="https://img.shields.io/badge/Nuski-native_UI-41a65c?style=flat-square" alt="Nuski native UI"></a>
   <a href="#your-codes-stay-local"><img src="https://img.shields.io/badge/Offline-by_design-167e9b?style=flat-square" alt="Offline by design"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-53657b?style=flat-square" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-53657b?style=flat-square" alt="GPL-3.0-only license"></a>
 </p>
 
 <p align="center">
@@ -132,20 +132,23 @@ Select every file in a Google multipart export together. Ordinary enrollment QR 
 
 ## Build from source
 
-C++20, CMake 3.24+, Ninja, Qt 6.4+ Widgets, OpenSSL 3, libsodium, libzip, ZXing-C++ and QtKeychain for Qt 6 are required.
+C++20, CMake 3.24+, Ninja, Python 3, Nuski, OpenSSL 3, libsodium, libzip and ZXing-C++ 2.2+ are required. There is no Qt or QtKeychain dependency: Aeris is a pure C++20 application built on the Nuski native UI framework, with native OS keyring support built in. Python 3 runs the asset generators (`scripts/pack-brands.py` for the deterministic `brands.pak` archive and `scripts/embed-assets.py` for embedded core resources).
+
+Nuski is discovered in this order: an installed `Nuski` CMake package, the `NUSKI_SOURCE_DIR` cache variable, a sibling `../nuski` checkout, or a pinned FetchContent download.
 
 Ubuntu 24.04:
 
 ```sh
-sudo apt install cmake ninja-build pkg-config g++ qt6-base-dev qtkeychain-qt6-dev qt6-wayland \
+sudo apt install cmake ninja-build pkg-config g++ python3 \
   libssl-dev libsodium-dev libzip-dev libzxing-dev
+git clone https://github.com/cyberfracture/nuski.git ../nuski   # or pass -DNUSKI_SOURCE_DIR=...
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ./build/aeris
 ```
 
-On Arch/Artix, the library packages are `qt6-base qtkeychain-qt6 qt6-wayland openssl libsodium libzip zxing-cpp`. A working Secret Service or KWallet is required to save or reopen imported accounts; there is no plaintext key fallback. Unlock the keyring and select **Retry** if unavailable.
+On Arch/Artix, the library packages are `openssl libsodium libzip zxing-cpp` plus a `python` interpreter. A working Secret Service or KWallet is required to save or reopen imported accounts; there is no plaintext key fallback. Unlock the keyring and select **Retry** if unavailable.
 
 For local Windows x64 and Intel macOS packages using verified BuildLab builders:
 
@@ -174,7 +177,7 @@ Tests use synthetic secrets only. Regenerate fixtures with `python scripts/fixtu
 
 ## License
 
-**MIT** · © 2026 Aleksandr Oreshkin · CYBER FRACTURE
+**GPL-3.0-only** · © 2026 Aleksandr Oreshkin · CYBER FRACTURE
 
 See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Bundled service logos and the [demo soundtrack](docs/media/aeris-demo-14s.md) retain their respective licenses and owners' rights.
 

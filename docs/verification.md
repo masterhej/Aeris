@@ -1,5 +1,9 @@
 # Verification record
 
+**Architecture note:** Aeris is now a pure C++20 application built on the Nuski native UI framework, with native OS keyring support (Linux Secret Service/KWallet over `nuski::core::dbus`, macOS Security.framework, Windows credential manager) and no Qt or QtKeychain dependency. Brand artwork ships in the deterministic `brands.pak` archive and the application is GPL-3.0-only. The dated sections below are historical records: entries for v0.1.0 through v1.0.5 describe verification of the former Qt 6 / QtKeychain implementation exactly as performed at that time (including references to Qt platform plugins, Qt SDK versions and Qt-specific deployment tooling); they are retained for provenance and do not describe the current Nuski build. Current build and verification procedures are the Nuski-based ones described in this note, the Reproduce section, `docs/releases.md` and the README.
+
+Current verification procedure: configure with CMake 3.24+ and Ninja against a C++20 toolchain with Nuski resolved (installed `Nuski` package, `NUSKI_SOURCE_DIR`, sibling `../nuski` checkout or pinned FetchContent), OpenSSL 3, libsodium, libzip, ZXing-C++ 2.2+ and Python 3; run the CTest suites, the complexity gates, the keyring probe and packaged smoke launches on each target platform before publication.
+
 Local verification completed on 2026-10-06 for Aeris 0.1.0. This is a Linux preflight, not a claim that the unrun release matrix has passed.
 
 ## Executed checks
@@ -45,7 +49,7 @@ python scripts/benchmark.py --build build-release
 ./build-release/keychain_probe
 ```
 
-For sanitizer/fuzzer reproduction, use Ubuntu 24.04 and the exact commands in `.github/workflows/ci.yml`. The fixture generator dependencies are pinned in `scripts/requirements.txt`. `AERIS_QA_DIR` saves UI snapshots when running `test_ui`; use `QT_SCALE_FACTOR=2` for the high-DPI pass.
+For sanitizer/fuzzer reproduction, use Ubuntu 24.04 and the exact commands in `.github/workflows/ci.yml`. The fixture generator dependencies are pinned in `scripts/requirements.txt`. `AERIS_QA_DIR` saves UI snapshots when running `test_ui`; the high-DPI pass renders at 2× display scale. With the Nuski migration, configure must resolve Nuski (installed package, `-DNUSKI_SOURCE_DIR=...`, sibling `../nuski` checkout or pinned FetchContent) before building; there is no Qt or QtKeychain prerequisite.
 
 ## File chooser freeze regression
 

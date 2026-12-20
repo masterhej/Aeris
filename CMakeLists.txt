@@ -40,7 +40,7 @@ else()
 endif()
 
 # Discover Nuski: installed SDK -> explicit NUSKI_SOURCE_DIR -> sibling ../nuski -> pinned FetchContent.
-find_package(Nuski CONFIG QUIET COMPONENTS core gfx window gpu ui canvas agent)
+find_package(Nuski CONFIG QUIET COMPONENTS core gfx window gpu ui desktop agent)
 if(NOT Nuski_FOUND)
   if(NOT NUSKI_SOURCE_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../nuski/CMakeLists.txt")
     set(NUSKI_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../nuski")

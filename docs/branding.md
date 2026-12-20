@@ -11,4 +11,8 @@ Run `python3 scripts/icons.py` to generate:
 - macOS icon: `assets/aeris.icns`
 - Size preview: `assets/icon-readability.png` (16–128 pixels)
 
-The Qt window icon and About logo use the bundled 256-pixel PNG. The AppImage embeds the Linux desktop icon. Generated icons preserve the master's colors and transparency.
+The window icon and About logo use the 256-pixel PNG, embedded into the binary at build time by `scripts/embed-assets.py` together with the GPL-3.0 license text and third-party notices. The AppImage embeds the Linux desktop icon. Generated icons preserve the master's colors and transparency.
+
+## Brand artwork archive
+
+Bundled service logos ship in `brands.pak`, a deterministic uncompressed ZIP archive built at compile time by `scripts/pack-brands.py` from `assets/brands/` and read at runtime through libzip. The 2,949 standard PNGs come from [selfh.st/icons](https://selfh.st/icons) under CC-BY-4.0, plus 15 supplemental service logos that retain their respective owners' rights. Attribution and license texts are in `THIRD_PARTY_NOTICES.md` and `licenses/`; `assets/brands/catalog.json` records source and output checksums. Aeris resizes the standard artwork to at most 128×128, preserving aspect ratio, alpha and colors. No network access is needed or made for service artwork.

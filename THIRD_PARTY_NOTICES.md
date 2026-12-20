@@ -5,7 +5,7 @@ incorporated.
 
 Bundled runtime dependencies retain their own licenses:
 
-Nuski (Core, Gfx, Window, GPU, UI, Canvas, Agent): GPL-3.0-only OR
+Nuski (Core, Gfx, Window, GPU, UI, Desktop, Agent): GPL-3.0-only OR
 LicenseRef-Nuski-Commercial (Copyright 2026 Cyber System Technologies LLC).
 Derived Unicode and CLDR data tables bundled in Nuski carry the Unicode
 License v3 (Unicode-3.0). Aeris distributes under GPL-3.0-only.

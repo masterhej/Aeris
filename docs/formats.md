@@ -1,6 +1,6 @@
 # Import compatibility
 
-All adapters are independently written C++ under MIT. Upstream files were read as wire-format references, not copied as implementations. `tests/fixtures` contains generated fictional accounts; the fixture password is `synthetic päss🔐`.
+All adapters are independently written C++ under GPL-3.0-only. Upstream files were read as wire-format references, not copied as implementations. `tests/fixtures` contains generated fictional accounts; the fixture password is `synthetic päss🔐`.
 
 | Adapter | Structure and encryption | Reference |
 | --- | --- | --- |
@@ -28,8 +28,8 @@ Names containing unescaped CSV commas or newlines in a producer's malformed CSV 
 
 - 16 MiB per file/decrypted JSON document; 64 MiB combined input; 100 selected files/Google parts.
 - 10,000 entries, 1,024 characters per issuer/account, 1,024 decoded secret bytes, 8,192 characters per URI, 4,096 password bytes.
-- PNG/JPEG only, 25 megapixels, Qt image allocation limit 128 MiB; no SVG/remote image loading.
-- ZIP: at most 64 members, 16 MiB per expanded member, 64 MiB total advertised expansion; no filesystem extraction or path traversal.
+- PNG/JPEG only, 25 megapixels, 128 MiB image allocation limit; no SVG/remote image loading. Images are decoded by Nuski's own PNG/JPEG decoders and QR codes are scanned with ZXing-C++.
+- ZIP (read with libzip): at most 64 members, 16 MiB per expanded member, 64 MiB total advertised expansion; no filesystem extraction or path traversal.
 - PBKDF2: 1–10,000,000 iterations. Scrypt: power-of-two N ≤1,048,576; r ≤32, p ≤16, N×r ≤2,097,152, N×r×p ≤8,388,608; eight Aegis slots maximum.
 - Argon2id: 8 KiB–1 GiB, 1–10 passes, memory×passes ≤4 GiB, one lane. This accepts Ente's 1 GiB/4-pass export setting; such imports have a substantially larger peak than normal operation.
 

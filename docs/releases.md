@@ -11,7 +11,7 @@ The first public release is built locally. Its verified binary targets are **Lin
 | macOS Intel + Apple silicon | One universal DMG | Native tests per slice; merge/audit every Mach-O; launch both slices and app from mounted DMG |
 | Artix x86-64 | Native `.pkg.tar.zst` and source PKGBUILD | Clean standard-repository build, installation, upgrade/removal, X11/Wayland and KWallet checks |
 
-Linux release baseline is Ubuntu 24.04; both Qt XCB and Wayland plugins are explicitly bundled. AppImages do not bundle the platform keyring daemon. Windows, macOS, and local Linux AppImage builds use pinned vcpkg dependencies (`zxing-cpp 3.2.1`, `openssl 3.5.10`, `libsodium 1.0.22`, `libzip 1.11.4`) plus independently built QtKeychain 0.18.0 (with Qt 6.10.2 on Windows/macOS and Qt 6.4.2 on Ubuntu 24.04); Google Authenticator migration payloads are decoded by Aeris's built-in C++20 wire decoder with no Protobuf/Abseil dependency. On macOS, each native bundle is deployed before merging, with all non-system dylibs required to resolve inside the bundle. Ad-hoc signatures are applied for Apple silicon execution; packages have no publisher signing certificate or notarization.
+Linux release baseline is Ubuntu 24.04; Nuski's XCB and Wayland backends are compiled directly into the application, so no platform plugin deployment is needed. AppImages do not bundle the platform keyring daemon; Aeris talks to the desktop's existing Secret Service/KWallet over D-Bus via `nuski::core::dbus`. Windows, macOS, and local Linux AppImage builds use pinned vcpkg dependencies (`zxing-cpp 3.2.1`, `openssl 3.5.10`, `libsodium 1.0.22`, `libzip 1.11.4`) plus the pinned Nuski framework revision (supplied through `NUSKI_SOURCE_DIR`, a sibling `../nuski` checkout, an installed `Nuski` package, or the pinned FetchContent reference in `CMakeLists.txt`); there is no Qt or QtKeychain dependency anywhere in the build. Google Authenticator migration payloads are decoded by Aeris's built-in C++20 wire decoder with no Protobuf/Abseil dependency. On macOS, each native bundle is assembled before merging, with all non-system dylibs required to resolve inside the bundle. Ad-hoc signatures are applied for Apple silicon execution; packages have no publisher signing certificate or notarization.
 
 Actions are pinned by commit. vcpkg's baseline is pinned in `vcpkg.json`. linuxdeploy's continuous artifacts are accepted only with the pinned SHA-256; if upstream replaces them, the workflow intentionally fails until hashes are reviewed. Apt dependencies follow Ubuntu security updates. Full binary reproducibility is not claimed.
 
@@ -36,8 +36,8 @@ Use `--timeout`, `--wait-lock`, and `--wait-memory` to change those limits.
 For debugging one VM target, `--keep` preserves the guest after completion;
 inspect it with BuildLab, then run `buildlab reset TARGET` before another build.
 
-Disposable guests install Qt 6.10.2 with aqtinstall 3.3.0, use the repository's pinned
-vcpkg baseline, and build QtKeychain at its pinned revision. SDKs, downloads and
+Disposable guests fetch the pinned Nuski revision and use the repository's pinned
+vcpkg baseline; no Qt SDK installation or QtKeychain build is involved. SDKs, downloads and
 vcpkg binary packages persist under `BUILDLAB_CACHE/aeris`; the workstation and
 verified builder bases are not used for dependency installation. Syft 1.51.0 and
 portable NSIS 3.13 downloads are checked against pinned SHA-256 hashes.
@@ -52,13 +52,13 @@ SPDX SBOM. macOS produces `aeris_macos_x64.dmg`, a deployed app archive and an S
 SBOM. Each target runs native CTest suites, the synthetic system-keychain/vault
 probe and package acceptance before its files are promoted to the output directory.
 macOS DMG verification includes Intel binary slices, ad-hoc signatures and launching
-the application from the mounted image with developer library/plugin paths removed.
-Its offscreen smoke plugin is explicitly deployed and relocated. Windows acceptance covers portable launch,
+the application from the mounted image with developer library paths removed.
+Windows acceptance covers portable launch,
 installation, installed launch and removal while retaining unrelated files.
 Windows bundles the application-local MSVC redistributable DLLs and tests both
-offscreen and desktop launches with the developer SDK removed from PATH.
-It deploys the Qt Widgets SDK module directly so windeployqt does not confuse
-the independently built QtKeychain DLL with an SDK module.
+headless and desktop launches with the developer SDK removed from PATH.
+Because Nuski is statically linked into the application, there is no Qt deployment
+step (no `windeployqt`/`macdeployqt`) and no platform plugin tree to audit.
 
 Per-platform local provenance identifies dependency pins, acceptance results and
 the BuildLab source snapshot/commit, resources and log. `local-builds.json` records
@@ -81,18 +81,18 @@ The helper builds with `makepkg` in an isolated Artix base-devel container using
 
 For native publication, extract the package into `build-artix/package-root`, generate an SPDX SBOM with Syft, and supplement it using `scripts/complete-sbom.py --build build-artix/0.1.0/src/build`. Record the installed packages owning every library resolved by `ldd` in `build-artix/audit/runtime-library-packages.txt`. Capture each successful acceptance check as a boolean in `build-artix/audit/checks.json`, then run `python3 scripts/artix-release.py --output release-assets` after committing the packaging changes. This records external runtime libraries, the exact source/tag and packaging revisions, recipe hash, container identity and checks. Refresh release checksums and verify downloaded artifacts after upload. Preserve existing source/AppImage assets and their build records.
 
-Linux: build a Release tree, install linuxdeploy and its Qt plugin beside one another, put Syft on PATH, then run:
+Linux: build a Release tree, install linuxdeploy, put Syft on PATH, then run:
 
 ```sh
 LINUXDEPLOY=/absolute/path/linuxdeploy scripts/package-linux.sh build-release release-assets
 scripts/smoke-linux.sh release-assets/aeris_linux_amd64.AppImage
 ```
 
-Windows: use the matching MSVC/Qt SDK, the pinned vcpkg toolchain and `scripts/build-keychain.py`. `scripts/package-windows.ps1` deploys Qt and DLLs, collects notices, makes the ZIP and NSIS installer, and exercises both. Portable launches use `bin/aeris.exe`; all distributions use the platform app-data directory rather than storing secrets next to the executable.
+Windows: use the matching MSVC SDK and the pinned vcpkg toolchain with the pinned Nuski revision. `scripts/package-windows.ps1` stages the executable and DLLs, collects notices, makes the ZIP and NSIS installer, and exercises both. Portable launches use `bin/aeris.exe`; all distributions use the platform app-data directory rather than storing secrets next to the executable.
 
 macOS: run `scripts/package-macos.sh <triplet>` after each native build. `scripts/merge-macos.py` creates the universal bundle; `scripts/audit-macos.py` rejects unresolved build-machine dylib paths. See the workflow for exact commands.
 
-`licenses/` includes direct dependency license texts. Packaging also collects the actual dependency-manager notices, including transitive libraries. Syft's filesystem inventory is supplemented with CMake/vcpkg dependency metadata because compiled Qt libraries are not consistently identified by generic file scanners. The SBOM labels this source of evidence. Artifacts published by the explicitly requested GitHub release workflow can receive GitHub build-provenance attestations. Locally published artifacts instead include a local build record; it is not a signed GitHub attestation.
+`licenses/` includes direct dependency license texts. Packaging also collects the actual dependency-manager notices, including transitive libraries. Syft's filesystem inventory is supplemented with CMake/vcpkg dependency metadata because statically linked compiled libraries are not consistently identified by generic file scanners. The SBOM labels this source of evidence. Artifacts published by the explicitly requested GitHub release workflow can receive GitHub build-provenance attestations. Locally published artifacts instead include a local build record; it is not a signed GitHub attestation.
 
 Use **Delete all…** before uninstalling if you want to remove imported data and keychain credentials. Uninstallers remove program files and retain user data; they do not silently erase authenticator state.
 

@@ -22,15 +22,18 @@ namespace fs = std::filesystem;
 
 #ifdef _WIN32
 static fs::path localAppData() {
-    if (const auto *value = _wgetenv(L"LOCALAPPDATA"); value && *value)
-        return value;
     PWSTR directory = nullptr;
     const auto result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &directory);
     const fs::path path = directory ? directory : L"";
     CoTaskMemFree(directory);
-    if (FAILED(result) || path.empty())
-        throw Error("Unable to locate local application data.", ErrorKind::Storage);
-    return path;
+    if (SUCCEEDED(result) && !path.empty() && path.is_absolute())
+        return path;
+    if (const auto *value = _wgetenv(L"LOCALAPPDATA"); value && *value) {
+        const fs::path fallback(value);
+        if (fallback.is_absolute())
+            return fallback;
+    }
+    throw Error("Unable to locate local application data.", ErrorKind::Storage);
 }
 #else
 static fs::path environment(const char *name) {
@@ -39,7 +42,7 @@ static fs::path environment(const char *name) {
 }
 
 static fs::path homeDir() {
-    if (auto path = environment("HOME"); !path.empty())
+    if (auto path = environment("HOME"); !path.empty() && path.is_absolute())
         return path;
     struct passwd account{};
     struct passwd *result = nullptr;
@@ -58,7 +61,7 @@ fs::path appDataDir() {
     const auto root = homeDir() / "Library" / "Application Support";
 #else
     auto root = environment("XDG_DATA_HOME");
-    if (root.empty())
+    if (root.empty() || !root.is_absolute())
         root = homeDir() / ".local" / "share";
 #endif
     return root / "CYBER FRACTURE" / "aeris";
@@ -71,7 +74,7 @@ fs::path configFilePath() {
     return homeDir() / "Library" / "Preferences" / "com.cyberfracture.aeris.plist";
 #else
     auto root = environment("XDG_CONFIG_HOME");
-    if (root.empty())
+    if (root.empty() || !root.is_absolute())
         root = homeDir() / ".config";
     return root / "CYBER FRACTURE" / "aeris.conf";
 #endif

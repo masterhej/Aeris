@@ -11,13 +11,20 @@
 
 namespace aeris {
 
+static void ensureSodium() {
+    static const int status = sodium_init();
+    require(status >= 0, "Cryptographic library initialization failed.");
+}
+
 void wipe(Bytes &bytes) {
+    ensureSodium();
     if (!bytes.empty())
         sodium_memzero(bytes.data(), bytes.size());
     bytes.clear();
 }
 
 void wipe(std::string &text) {
+    ensureSodium();
     if (!text.empty())
         sodium_memzero(text.data(), text.size());
     text.clear();
@@ -211,6 +218,7 @@ SecretPtr scrypt(ByteView password, ByteView salt, std::uint64_t n, std::uint64_
 }
 
 SecretPtr argon(ByteView password, ByteView salt, std::uint64_t ops, std::uint64_t memory) {
+    ensureSodium();
     require(salt.size() == crypto_pwhash_SALTBYTES, "Invalid Argon2 salt.");
     require(ops >= 1 && ops <= 10, "Unsupported Argon2 work requirement.");
     require(memory >= 8192 && memory <= 1073741824 && memory * ops <= 4294967296ULL,
@@ -271,6 +279,7 @@ Bytes open(ByteView cipher, ByteView key, ByteView nonce, ByteView aad) {
 }
 
 Bytes enteOpen(ByteView cipher, ByteView key, ByteView header) {
+    ensureSodium();
     require(key.size() == 32 && header.size() == crypto_secretstream_xchacha20poly1305_HEADERBYTES,
             "Invalid Ente encryption parameters.");
     require(cipher.size() >= crypto_secretstream_xchacha20poly1305_ABYTES, "Truncated Ente export.");

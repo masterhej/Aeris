@@ -271,6 +271,10 @@ AERIS_TEST(pathOverrides) {
     config.set({});
     AERIS_EQ(paths::appDataDir(), root / ".local/share/CYBER FRACTURE/aeris");
     AERIS_EQ(paths::configFilePath(), root / ".config/CYBER FRACTURE/aeris.conf");
+    data.set("relative/data");
+    config.set("relative/config");
+    AERIS_EQ(paths::appDataDir(), root / ".local/share/CYBER FRACTURE/aeris");
+    AERIS_EQ(paths::configFilePath(), root / ".config/CYBER FRACTURE/aeris.conf");
 #endif
 }
 #endif

@@ -1,0 +1,252 @@
+#include "window.h"
+#include "aeris_assets.h"
+#include <algorithm>
+#include <nuski/desktop/open_external.h>
+#include <nuski/ui/desktop_controls.h>
+#include <nuski/ui/overlays.h>
+#include <nuski/ui/rich_controls.h>
+
+namespace aeris {
+using namespace nuski::ui;
+using nuski::WeakRef;
+namespace {
+Button &buttons(ModalDialog &dialog, std::string caption, std::string id = {}) {
+    auto &cancel = dialog.buttonBar.emplace<Button>("Cancel", ButtonVariant::Ghost);
+    cancel.semanticId = dialog.semanticId + "/cancel";
+    cancel.keep(cancel.clicked.connect([&dialog] { dialog.reject(); }));
+    auto &ok = dialog.buttonBar.emplace<Button>(std::move(caption), ButtonVariant::Primary);
+    ok.semanticId = id.empty() ? dialog.semanticId + "/ok" : std::move(id);
+    ok.keep(ok.clicked.connect([&dialog] { dialog.accept(); }));
+    return cancel;
+}
+
+void document(Widget &parent, std::string id, std::string text, std::string name) {
+    auto &edit = parent.emplace<TextEdit>(std::move(text));
+    edit.semanticId = std::move(id);
+    edit.accessibleName = std::move(name);
+    edit.readOnly = edit.wordWrap = true;
+    edit.flexGrow = 1;
+    edit.minSize.height = 54;
+}
+
+class PasswordInput final : public LineEdit {
+    std::size_t peakSize_ = 0;
+
+  public:
+    PasswordInput() {
+        passwordMode = sensitiveData = true;
+        semanticId = "exportPasswordInput";
+        accessibleName = "Export password";
+        keep(changed.connect([this](const std::string &text) {
+            peakSize_ = std::max(peakSize_, text.size());
+        }));
+    }
+    void erase() {
+        const auto size = std::max(value.size(), peakSize_);
+        wipe(value);
+        // Include bytes left in the gap when the password was shortened.
+        setText(std::string(size, ' '));
+        setText({});
+        peakSize_ = 0;
+    }
+    ~PasswordInput() override {
+        wipe(value);
+    }
+};
+
+std::string exclusions(const ImportResult &result) {
+    std::string text = "The following entries will be EXCLUDED:\n";
+    for (const auto &entry : result.unsupported)
+        text += "\n" + entry.label + " — " + entry.reason;
+    return text;
+}
+
+TextSpan link(std::string label, const char *url) {
+    TextSpan span;
+    span.text = std::move(label);
+    span.underline = true;
+    span.onClick = [url] {
+        nuski::desktop::openExternal(url);
+    };
+    return span;
+}
+
+void aboutHeader(FlexBox &body) {
+    auto &row = body.emplace<FlexBox>(Direction::Row, 16);
+    row.align = Align::Center;
+    auto &image = row.emplace<ImageView>("Aeris");
+    image.preferred = {96, 96};
+    if (auto icon = nuski::gfx::decodePng(assets::appIconPng()))
+        image.setImage("aeris", std::move(*icon));
+    auto &info = row.emplace<FlexBox>(Direction::Column, 4);
+    info.flexGrow = 1;
+    info.emplace<Label>("Aeris " AERIS_VERSION, 20.f);
+    info.emplace<Label>("CYBER FRACTURE\n\n© 2026 Aleksandr Oreshkin").wordWrap = true;
+    info.emplace<RichText>(
+        std::vector<TextSpan>{link("Website   ", "https://cyberfracture.com"),
+                              link("Source   ", "https://github.com/Alex9001/Aeris"),
+                              link("Releases", "https://github.com/Alex9001/Aeris/releases")});
+}
+} // namespace
+
+void Window::pick() {
+    if (!factory_ || !import_->states.enabled || root_.top())
+        return;
+    nuski::window::FileDialogOptions options;
+    options.title = "Import authenticator export";
+    options.multiple = true;
+    options.filters = {{"Authenticator exports",
+                        {"json", "2fas", "txt", "csv", "zip", "aes", "bin", "png", "jpg", "jpeg"}},
+                       {"All files", {"*"}}};
+    picking_ = true;
+    refresh();
+    WeakRef<Window> self(*this);
+    if (picker_) {
+        picker_(options, [self, poster = loop_.poster()](Paths paths) {
+            poster.post(self,
+                        [paths = std::move(paths)](Window &w) mutable { w.picked(std::move(paths)); });
+        });
+        return;
+    }
+    (void)nuski::window::openFileDialogAsync(*worker_, loop_, self, std::move(options), &Window::picked);
+}
+
+void Window::picked(Paths paths) {
+    picking_ = false;
+    if (closePending_)
+        return window_->close();
+    if (isClosed())
+        return;
+    dismissMenus();
+    refresh();
+    dropFiles(std::move(paths));
+}
+
+void Window::dismissMenus() {
+    while (dynamic_cast<PopupMenu *>(root_.top()))
+        root_.close(ctx_);
+}
+
+void Window::cancelImport() {
+    clearRetry();
+    setStatus("Import cancelled. Existing accounts kept.");
+}
+
+void Window::backupFormat(std::string message, Paths paths, ImportOptions options) {
+    auto dialog = std::make_unique<ModalDialog>("Backup format");
+    dialog->semanticId = "backupFormatDialog";
+    dialog->body.emplace<Label>(std::move(message)).wordWrap = true;
+    auto &current = dialog->body.emplace<RadioButton>("andOTP current (PBKDF2)", "format", true);
+    auto &legacy = dialog->body.emplace<RadioButton>("andOTP legacy (SHA-256)", "format");
+    legacy.semanticId = "backupFormatDialog/legacy";
+    buttons(*dialog, "OK");
+    dialog->keep(
+        dialog->finished.connect([this, &current, paths = std::move(paths), options](bool ok) mutable {
+            if (!ok)
+                return cancelImport();
+            options.hint = current.states.checked ? FormatHint::AndOtpCurrent : FormatHint::AndOtpLegacy;
+            parse(std::move(paths), std::move(options));
+        }));
+    root_.push(std::move(dialog), ctx_);
+    window_->requestFrame();
+}
+
+void Window::password(Paths paths, ImportOptions options) {
+    auto dialog = std::make_unique<ModalDialog>("Export password");
+    dialog->semanticId = "exportPasswordDialog";
+    dialog->body.emplace<Label>("Password for this export:");
+    auto &input = dialog->body.emplace<PasswordInput>();
+    input.keep(input.enterPressed.connect([d = dialog.get()] { d->accept(); }));
+    input.keep(input.escapePressed.connect([d = dialog.get()] { d->reject(); }));
+    buttons(*dialog, "OK");
+    dialog->keep(
+        dialog->finished.connect([this, &input, paths = std::move(paths), options](bool ok) mutable {
+            if (ok)
+                options.password = secret(toBytes(input.text()));
+            input.erase();
+            if (isClosed())
+                return;
+            if (ok)
+                parse(std::move(paths), std::move(options));
+            else
+                cancelImport();
+        }));
+    root_.push(std::move(dialog), ctx_);
+    ctx_.focus(&input);
+    window_->requestFrame();
+}
+
+void Window::confirm(ImportResult result) {
+    auto dialog = std::make_unique<ModalDialog>("Replace collection");
+    dialog->semanticId = "replacementReview";
+    dialog->preferred.width = 520;
+    dialog->body
+        .emplace<Label>(result.source + ": " + std::to_string(result.entries.size()) +
+                        " supported accounts.\n\nReplace all " + std::to_string(model_.rowCount()) +
+                        " existing accounts?")
+        .wordWrap = true;
+    std::string caption = "Replace";
+    if (!result.unsupported.empty()) {
+        dialog->preferred.height = 390;
+        document(dialog->body, "replacementExclusions", exclusions(result), "Excluded entries");
+        caption += ", excluding " + std::to_string(result.unsupported.size());
+    }
+    auto &cancel = buttons(*dialog, caption, "confirmReplacement");
+    dialog->keep(dialog->finished.connect([this, entries = std::move(result.entries)](bool ok) mutable {
+        if (ok)
+            return replace(std::move(entries));
+        cancelImport();
+    }));
+    root_.push(std::move(dialog), ctx_);
+    ctx_.focus(&cancel);
+    window_->requestFrame();
+}
+
+void Window::deleteAll() {
+    if (!factory_ || !remove_->states.enabled || root_.top())
+        return;
+    auto dialog = std::make_unique<ModalDialog>("Delete all accounts");
+    dialog->semanticId = "deleteAllDialog";
+    dialog->body
+        .emplace<Label>("Delete Aeris's imported accounts and saved encryption "
+                        "keys?\n\nYour source exports remain untouched.")
+        .wordWrap = true;
+    auto &cancel = buttons(*dialog, "Delete all", "confirmDeleteAll");
+    dialog->keep(dialog->finished.connect([this](bool ok) {
+        if (isClosed())
+            return;
+        if (ok)
+            return finishDeletion();
+        clearRetry();
+        window_->requestFrame();
+    }));
+    root_.push(std::move(dialog), ctx_);
+    ctx_.focus(&cancel);
+    window_->requestFrame();
+}
+
+void Window::about() {
+    if (busy_ || picking_ || root_.top())
+        return;
+    auto dialog = std::make_unique<ModalDialog>("About Aeris");
+    dialog->semanticId = "aboutDialog";
+    dialog->preferred = {580, 560};
+    aboutHeader(dialog->body);
+    auto &tabs = dialog->body.emplace<TabBar>();
+    tabs.semanticId = "aboutTabs";
+    tabs.addTab("license", "GPL-3.0 license");
+    tabs.addTab("dependencies", "Dependencies");
+    auto &pages = dialog->body.emplace<StackBox>();
+    pages.flexGrow = 1;
+    document(pages, "licenseText", std::string(assets::licenseText()), "GPL-3.0 license");
+    document(pages, "dependencyText", std::string(assets::thirdPartyNoticesText()), "Dependencies");
+    tabs.keep(tabs.changed.connect([this, &pages, &tabs](const std::string &) {
+        pages.active = tabs.currentIndex();
+        window_->requestFrame();
+    }));
+    auto &close = dialog->buttonBar.emplace<Button>("Close");
+    close.keep(close.clicked.connect([d = dialog.get()] { d->reject(); }));
+    root_.push(std::move(dialog), ctx_);
+    window_->requestFrame();
+}
+} // namespace aeris

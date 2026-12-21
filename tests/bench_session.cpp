@@ -1,44 +1,71 @@
 #include "ui/window.h"
-#include <QApplication>
-#include <QElapsedTimer>
-#include <QTemporaryDir>
-#include <QTimer>
-#include <cstdio>
+#include <chrono>
+#include <iostream>
+#include <map>
+#include <nuski/core/fs.h>
+#include <thread>
+
+namespace {
 using namespace aeris;
-class BenchmarkKeys final : public CredentialStore {
-  public:
-    QMap<QString, SecretPtr> values;
-    SecretPtr read(const QString &id) override {
-        return values.value(id);
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+
+struct BenchmarkKeys final : CredentialStore {
+    std::map<std::string, SecretPtr> values;
+    SecretPtr read(std::string_view id) override {
+        return values.at(std::string(id));
     }
-    void write(const QString &id, const QByteArray &key) override {
-        values[id] = secret(key);
+    void write(std::string_view id, ByteView key) override {
+        values[std::string(id)] = secret({key.begin(), key.end()});
     }
-    void remove(const QString &id) override {
-        values.remove(id);
+    void remove(std::string_view id) override {
+        values.erase(std::string(id));
     }
 };
-int main(int argc, char **argv) {
-    QApplication app(argc, argv);
-    QTemporaryDir directory;
-    auto keys = std::make_shared<BenchmarkKeys>();
-    auto files = std::make_shared<DiskFiles>(directory.path());
-    auto store = std::make_shared<VaultStore>(keys, files);
+
+struct Directory {
+    fs::path path = fs::temp_directory_path() / ("aeris-bench-" + nuski::core::uuidV4());
+    ~Directory() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void seed(VaultStore &store) {
     Entries entries;
     for (int i = 0; i < 1000; ++i)
-        entries.append(std::make_shared<Entry>("Synthetic issuer " + QString::number(i),
-                                               "synthetic@example.test", "12345678901234567890"));
-    store->replace(entries);
-    entries.clear();
-    QElapsedTimer timer;
-    timer.start();
-    Window window([store] { return store; });
-    QObject::connect(&window, &Window::collectionReady, &app, [&timer] {
-        std::printf("READY %lld\n", timer.elapsed());
-        std::fflush(stdout);
-    });
-    window.show();
-    window.load();
-    QTimer::singleShot(12000, &app, &QApplication::quit);
-    return app.exec();
+        entries.push_back(std::make_shared<Entry>("Synthetic issuer " + std::to_string(i),
+                                                  "synthetic@example.test",
+                                                  toBytes("12345678901234567890")));
+    store.replace(entries);
+}
+} // namespace
+
+int main() {
+    using Timer = std::chrono::steady_clock;
+    try {
+        Directory directory;
+        auto store = std::make_shared<VaultStore>(std::make_shared<BenchmarkKeys>(),
+                                                  std::make_shared<DiskFiles>(directory.path));
+        seed(*store);
+        nuski::HeadlessEventLoop loop;
+        auto start = Timer::now();
+        Window window([store] { return store; }, loop, {}, false, directory.path / "prefs.ini");
+        auto ready = window.collectionReady.connect([&] {
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Timer::now() - start);
+            std::cout << "READY " << ms.count() << std::endl;
+        });
+        window.show();
+        window.load();
+        while (window.isBusy() && Timer::now() < start + 30s) {
+            loop.runOnce();
+            std::this_thread::sleep_for(1ms);
+        }
+        require(window.isReady() && window.model().rowCount() == 1000, window.statusText());
+        window.close();
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }

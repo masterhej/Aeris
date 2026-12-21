@@ -1,111 +1,199 @@
-#include "appearance.h"
-#include "icons.h"
 #include "window.h"
-#include <QActionGroup>
-#include <QHBoxLayout>
-#include <QLabel>
-#include <QLineEdit>
-#include <QMenuBar>
-#include <QPushButton>
-#include <QSettings>
-#include <QToolButton>
-#include <QVBoxLayout>
+#include "icons.h"
+#include "storage/prefs.h"
+#include <algorithm>
+#include <nuski/ui/overlays.h>
+
 namespace aeris {
-void Window::setupHeader(QVBoxLayout *layout) {
-    auto *header = new QHBoxLayout;
-    header->setSpacing(10);
-    auto *title = new QLabel("Accounts");
-    auto font = title->font();
-    font.setPointSizeF(font.pointSizeF() + 7);
-    font.setWeight(QFont::DemiBold);
-    title->setFont(font);
-    count_ = new QLabel("0");
-    count_->setObjectName("accountCount");
-    header->addWidget(title);
-    header->addWidget(count_);
-    header->addStretch();
-    import_ = new QPushButton("Import…");
-    import_->setObjectName("importButton");
-    header->addWidget(import_);
-    layout->addLayout(header);
-    toolbar_ = new QHBoxLayout;
-    toolbar_->setSpacing(4);
-    search_ = new QLineEdit;
-    search_->setObjectName("searchAccounts");
-    search_->setPlaceholderText("Search accounts");
-    search_->setAccessibleName("Search accounts");
-    search_->setClearButtonEnabled(true);
-    searchIcon_ = search_->addAction(QIcon{}, QLineEdit::LeadingPosition);
-    searchIcon_->setEnabled(false);
-    toolbar_->addWidget(search_, 1);
-    toolbar_->addSpacing(6);
-    layout->addLayout(toolbar_);
-}
-void Window::appearanceActions() {
-    auto *view = menuBar()->addMenu("&View");
-    auto *layouts = view->addMenu("Layout");
-    auto *group = new QActionGroup(this);
-    const QStringList names{"List", "Compact", "Cards"};
-    for (int i = 0; i < names.size(); ++i) {
-        auto *action = layouts->addAction(names[i]);
-        action->setObjectName("layout." + names[i]);
-        action->setCheckable(true);
-        action->setShortcut(QKeySequence(QStringLiteral("Ctrl+%1").arg(i + 1)));
-        group->addAction(action);
-        layoutActions_.append(action);
-        connect(action, &QAction::triggered, this, [this, i] { setLayout(AccountLayout(i)); });
-        auto *button = new QToolButton;
-        button->setDefaultAction(action);
-        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        button->setAccessibleName(names[i] + " layout");
-        button->setToolTip(names[i] + " layout (" + action->shortcut().toString(QKeySequence::NativeText) +
-                           ")");
-        toolbar_->addWidget(button);
+using namespace nuski::ui;
+namespace {
+struct LayoutChoice {
+    AccountLayout layout;
+    const char *name;
+    Glyph glyph;
+    Key key;
+    const char *shortcut;
+};
+constexpr LayoutChoice layouts[] = {
+    {AccountLayout::List, "List", Glyph::List, Key::Digit1, "Ctrl+1"},
+    {AccountLayout::Compact, "Compact", Glyph::Compact, Key::Digit2, "Ctrl+2"},
+    {AccountLayout::Cards, "Cards", Glyph::Cards, Key::Digit3, "Ctrl+3"}};
+
+class GlyphButton final : public Button {
+    Glyph glyph_;
+
+  public:
+    GlyphButton(Glyph glyph, std::string name) : Button(std::move(name)), glyph_(glyph) {
+        tooltip = accessibleName;
+        flexShrink = 0;
     }
-    auto *themes = view->addMenu("Theme");
-    auto *themeGroup = new QActionGroup(this);
-    for (const auto &name : themeNames()) {
-        auto *action = themes->addAction(name);
-        action->setObjectName("theme." + name);
-        action->setCheckable(true);
-        themeGroup->addAction(action);
-        themeActions_.append(action);
-        connect(action, &QAction::triggered, this, [this, name] { setTheme(name); });
+    SizeF measure(float, float) override {
+        return {glyph_ == Glyph::Palette ? 46 + textWidth("Theme") : 36.f, 34};
     }
-    themeButton_ = new QToolButton;
-    themeButton_->setText("Theme");
-    themeButton_->setAccessibleName("Choose theme");
-    themeButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    themeButton_->setPopupMode(QToolButton::InstantPopup);
-    themeButton_->setMenu(themes);
-    toolbar_->addSpacing(6);
-    toolbar_->addWidget(themeButton_);
-    QSettings settings;
-    setTheme(settings.value("appearance/theme", "System").toString());
-    setLayout(AccountLayout(qBound(0, settings.value("appearance/layout", 0).toInt(), 2)));
+    void paint(Painter &p, UiContext &ctx) override {
+        paintBackground(p, ctx, 7);
+        auto ink = foreground(ctx);
+        paintGlyph(p, ctx, {bounds.x + 9, bounds.y + (bounds.height - 18) / 2, 18, 18}, glyph_, ink);
+        if (glyph_ == Glyph::Palette)
+            ctx.text(p, {bounds.x + 34, bounds.y, bounds.width - 38, bounds.height}, "Theme", ink);
+    }
+};
+} // namespace
+
+void Window::setupHeader(FlexBox &column) {
+    auto &header = column.emplace<FlexBox>(Direction::Row, 10);
+    header.align = Align::Center;
+    header.flexShrink = 0;
+    header.emplace<Label>("Accounts", 21.f).semanticId = "app/title";
+    count_ = &header.emplace<Label>("0");
+    count_->semanticId = "accountCount";
+    header.emplace<Widget>().flexGrow = 1;
+    import_ = &header.emplace<Button>("Import…", ButtonVariant::Primary);
+    import_->semanticId = "importButton";
+    import_->keep(import_->clicked.connect([this] { pick(); }));
+
+    auto &toolbar = column.emplace<FlexBox>(Direction::Row, 6);
+    toolbar.flexShrink = 0;
+    search_ = &toolbar.emplace<LineEdit>();
+    search_->semanticId = "searchAccounts";
+    search_->placeholder = search_->accessibleName = "Search accounts";
+    search_->flexGrow = 1;
+    search_->clearable = true;
+    search_->keep(search_->changed.connect([this](const std::string &query) {
+        model_.setFilter(query);
+        list_->scrollTo(0);
+        refresh();
+    }));
+    search_->keep(search_->escapePressed.connect([this] { setSearchText(""); }));
+    search_->keep(search_->enterPressed.connect([this] {
+        if (model_.visibleCount()) {
+            list_->setCurrentRow(0);
+            ctx_.focus(list_);
+        }
+    }));
+    static_assert(std::size(layouts) == std::tuple_size_v<decltype(layoutButtons_)>);
+    for (auto choice : layouts) {
+        auto &button = toolbar.emplace<GlyphButton>(choice.glyph, std::string(choice.name) + " layout");
+        layoutButtons_[static_cast<std::size_t>(choice.layout)] = &button;
+        button.semanticId = std::string("layout.") + choice.name;
+        button.keep(button.clicked.connect([this, choice] { setLayout(choice.layout); }));
+    }
+    themeButton_ = &toolbar.emplace<GlyphButton>(Glyph::Palette, "Choose theme");
+    themeButton_->semanticId = "themeButton";
+    themeButton_->keep(themeButton_->clicked.connect([this] { themeMenu(); }));
 }
-void Window::setTheme(const QString &theme) {
-    theme_ = themeNames().contains(theme) ? theme : QStringLiteral("System");
-    applyTheme(theme_);
-    QSettings().setValue("appearance/theme", theme_);
-    for (auto *action : themeActions_)
-        action->setChecked(action->text() == theme_);
-    refreshIcons();
-    list_->viewport()->update();
+
+void Window::setupMenus(MenuBar &bar) {
+    auto add = [this](std::string id, std::string label, std::function<void()> fn, Key key = Key::Unknown,
+                      std::string shortcut = {}, bool check = false) {
+        Action action;
+        action.id = std::move(id);
+        action.label = std::move(label);
+        action.key = key;
+        action.mods = key == Key::Unknown ? nuski::window::ModNone : nuski::window::ModCtrl;
+        action.shortcutHint = std::move(shortcut);
+        action.checkable = check;
+        action.trigger = std::move(fn);
+        actions_.registerAction(std::move(action));
+    };
+    add("file.import", "Import / Replace…", [this] { pick(); }, Key::O, "Ctrl+O");
+    add("file.deleteAll", "Delete all…", [this] { deleteAll(); });
+    add("file.quit", "Quit", [this] { close(); }, Key::Q, "Ctrl+Q");
+    bar.addMenu("file", "File", {"file.import", "file.deleteAll", "", "file.quit"});
+    add(
+        "edit.copy", "Copy code",
+        [this] {
+            if (ctx_.focused() != search_ && !root_.top())
+                copyCurrent();
+        },
+        Key::C, "Ctrl+C");
+    add("edit.search", "Search", [this] { ctx_.focus(search_); }, Key::F, "Ctrl+F");
+    bar.addMenu("edit", "Edit", {"edit.copy", "edit.search"});
+    std::vector<std::string> view;
+    for (auto choice : layouts) {
+        view.emplace_back(std::string("layout.") + choice.name);
+        add(
+            view.back(), choice.name, [this, choice] { setLayout(choice.layout); }, choice.key,
+            choice.shortcut, true);
+    }
+    view.emplace_back();
+    for (auto name : themeNames()) {
+        view.emplace_back("theme." + std::string(name));
+        add(view.back(), std::string(name), [this, name] { setTheme(name); }, Key::Unknown, {}, true);
+    }
+    bar.addMenu("view", "View", std::move(view));
+    add("help.about", "About Aeris", [this] { about(); });
+    bar.addMenu("help", "Help", {"help.about"});
+    actions_.bindShortcuts(ctx_);
 }
-void Window::setLayout(AccountLayout layout) {
-    list_->setAccountLayout(layout);
-    QSettings().setValue("appearance/layout", int(layout));
-    for (int i = 0; i < layoutActions_.size(); ++i)
-        layoutActions_[i]->setChecked(i == int(layout));
+
+void Window::themeMenu() {
+    if (picking_ || root_.top())
+        return;
+    auto menu = std::make_unique<PopupMenu>();
+    menu->semanticId = "themeMenu";
+    for (auto name : themeNames())
+        menu->addItem(std::string(name), std::string(name), true, name == theme_);
+    menu->keep(menu->triggered.connect([this](const std::string &name) { setTheme(name); }));
+    root_.push(std::move(menu), ctx_, themeButton_->bounds);
+    window_->requestFrame();
 }
-void Window::refreshIcons() {
-    const auto color = palette().color(QPalette::Text);
-    const QList<Glyph> glyphs{Glyph::List, Glyph::Compact, Glyph::Cards};
-    for (int i = 0; i < layoutActions_.size(); ++i)
-        layoutActions_[i]->setIcon(actionIcon(glyphs[i], color));
-    searchIcon_->setIcon(actionIcon(Glyph::Search, palette().color(QPalette::PlaceholderText)));
-    themeButton_->setIcon(actionIcon(Glyph::Palette, color));
-    themeButton_->setToolTip("Theme: " + theme_);
+
+void Window::loadAppearance() {
+    AppearancePrefs prefs;
+    if (factory_)
+        prefs = prefsPath_.empty() ? loadAppearancePrefs() : loadAppearancePrefsFromIni(prefsPath_);
+    const auto names = themeNames();
+    if (std::find(names.begin(), names.end(), prefs.theme) != names.end())
+        theme_ = prefs.theme;
+    applyTheme();
+    updateLayout(static_cast<AccountLayout>(prefs.layout));
+}
+
+void Window::saveAppearance() {
+    if (!factory_)
+        return;
+    AppearancePrefs prefs{theme_, static_cast<int>(layout())};
+    try {
+        if (prefsPath_.empty())
+            saveAppearancePrefs(prefs);
+        else
+            saveAppearancePrefsToIni(prefsPath_, prefs);
+    } catch (const Error &e) {
+        showError(e.message());
+    }
+}
+
+void Window::applyTheme() {
+    ctx_.theme = toNuskiThemeTokens(themePalette(theme_, systemPalette_));
+    for (auto name : themeNames())
+        actions_.setChecked("theme." + std::string(name), name == theme_);
+    window_->requestFrame();
+}
+
+void Window::setTheme(std::string_view name) {
+    const auto names = themeNames();
+    if (std::find(names.begin(), names.end(), name) == names.end())
+        return;
+    theme_ = name;
+    applyTheme();
+    saveAppearance();
+}
+
+void Window::updateLayout(AccountLayout value) {
+    list_->setAccountLayout(value);
+    for (auto choice : layouts) {
+        auto &button = *layoutButtons_[static_cast<std::size_t>(choice.layout)];
+        const bool active = value == choice.layout;
+        actions_.setChecked(button.semanticId, active);
+        button.states.checked = active;
+        button.variant = active ? ButtonVariant::Primary : ButtonVariant::Tonal;
+    }
+    window_->requestFrame();
+}
+
+void Window::setLayout(AccountLayout value) {
+    updateLayout(value);
+    saveAppearance();
 }
 } // namespace aeris

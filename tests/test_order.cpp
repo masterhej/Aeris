@@ -1,388 +1,314 @@
+#include "check.h"
 #include "ui/window.h"
-#include <QAbstractItemModelTester>
-#include <QAction>
-#include <QClipboard>
-#include <QLabel>
-#include <QLineEdit>
-#include <QMouseEvent>
-#include <QScrollBar>
-#include <QSemaphore>
-#include <QSettings>
-#include <QtTest>
+#include <algorithm>
+#include <chrono>
+#include <map>
+#include <nuski/core/fs.h>
+#include <semaphore>
+#include <thread>
+
+namespace {
 using namespace aeris;
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+namespace nw = nuski::window;
+using nuski::gfx::Vec2;
 
 class OrderKeys final : public CredentialStore {
   public:
-    QMap<QString, SecretPtr> values;
-    bool failWrite = false, failRemove = false;
-    bool delayWrite = false;
-    QSemaphore entered, proceed;
-    SecretPtr read(const QString &id) override {
-        return values.value(id);
+    std::map<std::string, SecretPtr> values;
+    bool delay = false, failWrite = false, failRemove = false;
+    std::binary_semaphore entered{0}, proceed{0};
+
+    SecretPtr read(std::string_view id) override {
+        return values.at(std::string(id));
     }
-    void write(const QString &id, const QByteArray &key) override {
-        if (delayWrite) {
+    void write(std::string_view id, ByteView key) override {
+        if (delay) {
             entered.release();
             proceed.acquire();
         }
         if (failWrite)
             throw Error("Keyring locked.");
-        values[id] = secret(key);
+        values[std::string(id)] = secret({key.begin(), key.end()});
     }
-    void remove(const QString &id) override {
+    void remove(std::string_view id) override {
         if (failRemove)
             throw Error("Keyring cleanup failed.");
-        values.remove(id);
+        values.erase(std::string(id));
     }
 };
+
 class OrderFiles final : public SnapshotFiles {
   public:
-    explicit OrderFiles(const QString &path) : disk(path) {}
+    explicit OrderFiles(const fs::path &dir) : disk(dir) {}
     DiskFiles disk;
-    QString failWrite;
-    QByteArray read(const QString &name) override {
+    std::string failWrite;
+    Bytes read(std::string_view name) override {
         return disk.read(name);
     }
-    void write(const QString &name, const QByteArray &data) override {
+    void write(std::string_view name, ByteView data) override {
         if (name == failWrite)
             throw Error("Disk full.");
         disk.write(name, data);
     }
-    void remove(const QString &name) override {
+    void remove(std::string_view name) override {
         disk.remove(name);
     }
 };
-static Entries accounts() {
-    return {std::make_shared<Entry>("Google", "duplicate", "synthetic first"),
-            std::make_shared<Entry>("GitHub", "hidden", "synthetic second"),
-            std::make_shared<Entry>("Google", "duplicate", "synthetic third"),
-            std::make_shared<Entry>("Other", "hidden", "synthetic fourth"),
-            std::make_shared<Entry>("Google", "last", "synthetic fifth", "SHA256", 8, 60)};
+
+Entries accounts() {
+    return {std::make_shared<Entry>("Google", "duplicate", toBytes("synthetic first")),
+            std::make_shared<Entry>("GitHub", "hidden", toBytes("synthetic second")),
+            std::make_shared<Entry>("Google", "duplicate", toBytes("synthetic third")),
+            std::make_shared<Entry>("Other", "hidden", toBytes("synthetic fourth")),
+            std::make_shared<Entry>("Google", "last", toBytes("synthetic fifth"), "SHA256", 8, 60)};
 }
+
+void compare(const Entry &a, const Entry &b) {
+    AERIS_EQ(a.issuer, b.issuer);
+    AERIS_EQ(a.account, b.account);
+    AERIS_EQ(a.key->bytes(), b.key->bytes());
+    AERIS_EQ(a.algorithm, b.algorithm);
+    AERIS_EQ(a.digits, b.digits);
+    AERIS_EQ(a.period, b.period);
+    AERIS_EQ(a.type, b.type);
+}
+
 struct Harness {
-    QTemporaryDir directory;
+    fs::path dir = fs::temp_directory_path() / ("aeris-order-" + nuski::core::uuidV4());
     std::shared_ptr<OrderKeys> keys = std::make_shared<OrderKeys>();
-    std::shared_ptr<OrderFiles> files = std::make_shared<OrderFiles>(directory.path());
-    Window::StoreFactory factory() const {
-        return [keys = keys, files = files] { return std::make_shared<VaultStore>(keys, files); };
+    std::shared_ptr<OrderFiles> files = std::make_shared<OrderFiles>(dir);
+    std::shared_ptr<VaultStore> store = std::make_shared<VaultStore>(keys, files);
+    nuski::HeadlessEventLoop loop;
+    int saved = 0, failures = 0;
+
+    ~Harness() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    Window window() {
+        return Window([store = store] { return store; }, loop, {}, false, dir / "prefs.ini");
+    }
+    void wait(Window &w) {
+        auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (w.isBusy() && std::chrono::steady_clock::now() < deadline) {
+            loop.runOnce();
+            std::this_thread::sleep_for(1ms);
+        }
+        AERIS_CHECK(!w.isBusy());
+    }
+    void open(Window &w, AccountLayout layout = AccountLayout::List) {
+        w.root().keep(w.orderSaved.connect([this] { ++saved; }));
+        w.root().keep(w.operationFailed.connect([this] { ++failures; }));
+        w.resize(920, 850);
+        w.show();
+        w.load();
+        wait(w);
+        AERIS_CHECK(w.isReady());
+        w.setLayout(layout);
+        nuski::gfx::DrawList frame;
+        w.renderFrame(frame);
+    }
+    void verify(Window &w, const Entries &expected) {
+        auto disk = store->load();
+        AERIS_EQ(disk.entries.size(), expected.size());
+        AERIS_EQ(w.model().rowCount(), int(expected.size()));
+        for (int i = 0; i < w.model().rowCount(); ++i) {
+            compare(*w.model().entry(i), *expected[i]);
+            compare(*disk.entries[i], *expected[i]);
+        }
+        AERIS_EQ(keys->values.size(), 1u);
     }
 };
-static void openWindow(Window &window, int layout) {
-    window.resize(920, 850);
-    window.show();
-    window.activateWindow();
-    QVERIFY(QTest::qWaitForWindowActive(&window));
-    QSignalSpy ready(&window, &Window::collectionReady);
-    window.load();
-    QTRY_COMPARE(ready.count(), 1);
-    const QStringList names{"List", "Compact", "Cards"};
-    window.findChild<QAction *>("layout." + names[layout])->trigger();
-    QTest::qWait(30);
+
+Vec2 point(Window &w, int row, float position = .5f) {
+    auto box = w.view().rowRect(row);
+    bool cards = w.layout() == AccountLayout::Cards;
+    return {box.x + (cards ? position : .5f) * box.width, box.y + (cards ? .5f : position) * box.height};
 }
-static QPoint dropPoint(AccountView &view, int row, bool after) {
-    auto rect = view.visualRect(view.model()->index(row, 0));
-    if (view.accountLayout() == AccountLayout::Cards)
-        return QPoint(after ? rect.right() - 6 : rect.left() + 6, rect.center().y());
-    return QPoint(rect.center().x(), after ? rect.bottom() - 6 : rect.top() + 6);
+
+void button(Window &w, Vec2 pt, bool pressed) {
+    w.uiContext().dispatch(w.root(), nw::PointerButtonEvent{pt.x, pt.y, nw::MouseButton::Left, pressed});
 }
-static void beginDrag(AccountView &view, int row, QPoint destination) {
-    const auto start = view.visualRect(view.model()->index(row, 0)).center();
-    QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::NoModifier, start);
-    QMouseEvent move(QEvent::MouseMove, destination, view.viewport()->mapToGlobal(destination), Qt::NoButton,
-                     Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(view.viewport(), &move);
-    QTest::qWait(20);
+
+void motion(Window &w, Vec2 pt) {
+    w.uiContext().dispatch(w.root(), nw::PointerMoveEvent{pt.x, pt.y});
 }
-static void release(AccountView &view, QPoint destination) {
-    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, destination);
+
+void drag(Window &w, int row, Vec2 to) {
+    button(w, point(w, row), true);
+    motion(w, to);
+    button(w, to, false);
 }
-static void compareEntries(const Entries &actual, const Entries &expected) {
-    QCOMPARE(actual.size(), expected.size());
-    for (int i = 0; i < actual.size(); ++i) {
-        QCOMPARE(actual[i]->issuer, expected[i]->issuer);
-        QCOMPARE(actual[i]->account, expected[i]->account);
-        QCOMPARE(actual[i]->key->bytes(), expected[i]->key->bytes());
-        QCOMPARE(actual[i]->algorithm, expected[i]->algorithm);
-        QCOMPARE(actual[i]->digits, expected[i]->digits);
-        QCOMPARE(actual[i]->period, expected[i]->period);
-        QCOMPARE(actual[i]->type, expected[i]->type);
-    }
-}
-class OrderTest final : public QObject {
-    Q_OBJECT
-    QTemporaryDir preferences_;
-  private slots:
-    void initTestCase();
-    void model();
-    void gestures_data();
-    void gestures();
-    void persistence_data();
-    void persistence();
-    void filteredPlacement();
-    void saveFailure_data();
-    void saveFailure();
-    void autoscroll();
-    void pendingSave();
-};
-void OrderTest::initTestCase() {
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences_.path());
-}
-void OrderTest::model() {
-    AccountModel model;
-    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
-    auto original = accounts();
-    model.replace(original);
-    QPersistentModelIndex first(model.index(0, 0));
-    const auto color = first.data(AccountModel::IconColor);
-    const auto brand = first.data(AccountModel::BrandIdentifier);
-    QCOMPARE(brand.toString(), QString("google"));
-    auto proposed = model.reordered(0, 5);
-    QCOMPARE(model.entry(0), original[0]);
-    QCOMPARE(proposed.last(), original[0]);
-    QVERIFY(model.moveRow({}, 0, {}, 5));
-    QCOMPARE(first.row(), 4);
-    QCOMPARE(first.data(AccountModel::IconColor), color);
-    QCOMPARE(first.data(AccountModel::BrandIdentifier), brand);
-    QCOMPARE(model.entry(4), original[0]);
-    QCOMPARE(model.entry(1), original[2]); // Same issuer/account, different secret.
-    QVERIFY(model.moveRow({}, 4, {}, 0));
-    QCOMPARE(first.row(), 0);
-    QVERIFY(!model.moveRow({}, -1, {}, 1));
-    QVERIFY(!model.moveRow({}, 5, {}, 0));
-    QVERIFY(!model.moveRow({}, 0, {}, 6));
-    QVERIFY(!model.moveRow({}, 0, {}, 0));
-    QVERIFY(!model.moveRow({}, 0, {}, 1));
-    QVERIFY(!model.moveRows({}, 0, 2, {}, 5));
-    QVERIFY(!model.moveRow(model.index(0, 0), 0, {}, 2));
-    QVERIFY(model.reordered(0, 1).isEmpty());
-}
-void OrderTest::gestures_data() {
-    QTest::addColumn<int>("layout");
-    for (int layout = 0; layout < 3; ++layout)
-        QTest::newRow(qPrintable(QString::number(layout))) << layout;
-}
-void OrderTest::gestures() {
-    QFETCH(int, layout);
-    AccountModel model;
-    model.replace(accounts());
-    AccountView view;
-    view.setModel(&model);
-    view.setAccountLayout(AccountLayout(layout));
-    view.resize(900, 650);
-    view.show();
-    QTest::qWait(30);
-    QSignalSpy moved(&view, &AccountView::moveRequested);
-    QSignalSpy clicked(&view, &QListView::clicked);
-    auto end = dropPoint(view, 4, true);
-    beginDrag(view, 0, end);
-    if (qEnvironmentVariableIsSet("AERIS_QA_DIR"))
-        view.grab().save(qEnvironmentVariable("AERIS_QA_DIR") + "/drag-" + QString::number(layout) + ".png");
-    release(view, end);
-    QCOMPARE(moved.count(), 1);
-    QCOMPARE(qvariant_cast<QModelIndex>(moved[0][0]).row(), 0);
-    QCOMPARE(moved[0][1].toInt(), 5);
-    QCOMPARE(clicked.count(), 0);
-    auto start = dropPoint(view, 0, false);
-    beginDrag(view, 4, start);
-    release(view, start);
-    QCOMPARE(moved.count(), 2);
-    QCOMPARE(moved[1][1].toInt(), 0);
-    beginDrag(view, 0, end);
-    QTest::keyClick(&view, Qt::Key_Escape);
-    release(view, end);
-    beginDrag(view, 0, end);
-    release(view, QPoint(-30, -30));
-    beginDrag(view, 0, dropPoint(view, 0, true));
-    release(view, dropPoint(view, 0, true));
-    QCOMPARE(moved.count(), 2);
-    QCOMPARE(clicked.count(), 0);
-    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, dropPoint(view, 1, false));
-    QCOMPARE(clicked.count(), 1);
-}
-void OrderTest::persistence_data() {
-    QTest::addColumn<int>("layout");
-    QTest::addColumn<bool>("filtered");
-    for (int layout = 0; layout < 3; ++layout) {
-        QTest::newRow(qPrintable(QString::number(layout) + "-all")) << layout << false;
-        QTest::newRow(qPrintable(QString::number(layout) + "-search")) << layout << true;
-    }
-}
-void OrderTest::persistence() {
-    QFETCH(int, layout);
-    QFETCH(bool, filtered);
+
+void persistence(AccountLayout layout, bool filtered) {
     Harness h;
     auto expected = accounts();
-    h.factory()()->replace(expected);
-    Window window(h.factory());
-    openWindow(window, layout);
-    auto *view = window.findChild<AccountView *>();
-    auto *search = window.findChild<QLineEdit *>("searchAccounts");
-    const auto query = filtered ? QString("Google") : QString();
-    search->setText(query);
-    QTest::qWait(20);
-    QCOMPARE(view->model()->rowCount(), filtered ? 3 : 5);
-    QSignalSpy saved(&window, &Window::orderSaved);
-    QApplication::clipboard()->setText("user clipboard");
-    auto end = dropPoint(*view, view->model()->rowCount() - 1, true);
-    beginDrag(*view, 0, end);
-    release(*view, end);
-    QTRY_COMPARE(saved.count(), 1);
-    QTRY_VERIFY(view->hasFocus());
-    expected.move(0, 4);
-    compareEntries(h.factory()()->load().entries, expected);
-    QCOMPARE(search->text(), query);
-    QCOMPARE(view->currentIndex().row(), view->model()->rowCount() - 1);
-    QCOMPARE(QApplication::clipboard()->text(), QString("user clipboard"));
-    QVERIFY(!view->copyFeedbackActive());
-    const auto start = dropPoint(*view, 0, false);
-    beginDrag(*view, view->model()->rowCount() - 1, start);
-    release(*view, start);
-    QTRY_COMPARE(saved.count(), 2);
-    expected.move(4, filtered ? 1 : 0);
-    compareEntries(h.factory()()->load().entries, expected);
-    QCOMPARE(search->text(), query);
-    Window reopened(h.factory());
-    openWindow(reopened, layout);
-    const auto *loaded = reopened.findChild<AccountModel *>();
-    for (int row = 0; row < expected.size(); ++row)
-        compareEntries({loaded->entry(row)}, {expected[row]});
-    QCOMPARE(h.keys->values.size(), 1);
+    h.store->replace(expected);
+    auto w = h.window();
+    h.open(w, layout);
+    std::string query = filtered ? "Google" : "";
+    w.setSearchText(query);
+    const int last = filtered ? 2 : 4;
+    AERIS_EQ(w.model().visibleCount(), last + 1);
+    w.nativeWindow().setClipboardText("user clipboard");
+    drag(w, 0, point(w, last, .9f));
+    h.wait(w);
+    AERIS_EQ(h.saved, 1);
+    std::rotate(expected.begin(), expected.begin() + 1, expected.end());
+    h.verify(w, expected);
+    AERIS_EQ(w.uiContext().focused(), &w.view());
+    AERIS_EQ(w.view().currentRow(), last);
+    AERIS_EQ(w.searchText(), query);
+    AERIS_CHECK(!w.view().copyFeedbackActive());
+    drag(w, last, point(w, 0, .1f));
+    h.wait(w);
+    AERIS_EQ(h.saved, 2);
+    std::rotate(expected.begin() + int(filtered), expected.end() - 1, expected.end());
+    h.verify(w, expected);
+    AERIS_EQ(w.nativeWindow().clipboardText(), "user clipboard");
+    w.close();
+    auto reopened = h.window();
+    h.open(reopened, layout);
+    h.verify(reopened, expected);
 }
-void OrderTest::filteredPlacement() {
-    Harness h;
-    auto expected = accounts().first(4);
-    h.factory()()->replace(expected);
-    Window window(h.factory());
-    openWindow(window, 0);
-    auto *view = window.findChild<AccountView *>();
-    window.findChild<QLineEdit *>("searchAccounts")->setText("Google");
-    QTest::qWait(20);
-    QCOMPARE(view->model()->rowCount(), 2);
-    QSignalSpy saved(&window, &Window::orderSaved);
-    const auto end = QPoint(100, view->viewport()->height() - 50);
-    beginDrag(*view, 0, end);
-    release(*view, end);
-    QTRY_COMPARE(saved.count(), 1);
-    expected.move(0, 2); // After the last visible result, ahead of the hidden tail.
-    compareEntries(h.factory()()->load().entries, expected);
-    QCOMPARE(expected.last()->issuer, QString("Other"));
-    // A no-op must not rotate the credential or write a new encrypted snapshot.
-    const auto snapshot = h.files->read("vault.json");
-    const auto same = dropPoint(*view, 1, true);
-    beginDrag(*view, 1, same);
-    release(*view, same);
-    QTest::qWait(50);
-    QCOMPARE(saved.count(), 1);
-    QCOMPARE(h.files->read("vault.json"), snapshot);
+
+AERIS_TEST(persistence) {
+    for (auto layout : {AccountLayout::List, AccountLayout::Compact, AccountLayout::Cards})
+        for (bool filtered : {false, true})
+            persistence(layout, filtered);
 }
-void OrderTest::saveFailure_data() {
-    QTest::addColumn<QString>("failure");
-    QTest::addColumn<bool>("committed");
-    QTest::newRow("snapshot") << QString("vault.json") << false;
-    QTest::newRow("journal") << QString("transaction.json") << false;
-    QTest::newRow("keyring") << QString("keyring") << false;
-    QTest::newRow("cleanup") << QString("cleanup") << true;
-}
-void OrderTest::saveFailure() {
-    QFETCH(QString, failure);
-    QFETCH(bool, committed);
+
+AERIS_TEST(filteredPlacement) {
     Harness h;
     auto expected = accounts();
-    h.factory()()->replace(expected);
-    Window window(h.factory());
-    openWindow(window, 0);
-    auto *view = window.findChild<AccountView *>();
+    expected.pop_back();
+    h.store->replace(expected);
+    auto w = h.window();
+    h.open(w);
+    w.setSearchText("Google");
+    AERIS_EQ(w.model().visibleCount(), 2);
+    drag(w, 0, {100, w.view().bounds.bottom() - 50});
+    h.wait(w);
+    AERIS_EQ(h.saved, 1);
+    std::rotate(expected.begin(), expected.begin() + 1, expected.begin() + 3);
+    h.verify(w, expected);
     const auto before = h.files->read("vault.json");
+    drag(w, 1, point(w, 1, .9f));
+    h.wait(w);
+    AERIS_EQ(h.saved, 1);
+    AERIS_EQ(h.files->read("vault.json"), before);
+}
+
+void saveFailure(std::string failure) {
+    Harness h;
+    auto expected = accounts();
+    h.store->replace(expected);
+    auto w = h.window();
+    h.open(w);
+    const auto before = h.files->read("vault.json");
+    const bool committed = failure == "cleanup";
     h.files->failWrite = failure;
     h.keys->failWrite = failure == "keyring";
-    h.keys->failRemove = failure == "cleanup";
-    QSignalSpy failed(&window, &Window::operationFailed);
-    QSignalSpy saved(&window, &Window::orderSaved);
-    const auto end = dropPoint(*view, 4, true);
-    beginDrag(*view, 0, end);
-    release(*view, end);
-    QTRY_COMPARE(failed.count(), 1);
-    QCOMPARE(saved.count(), committed ? 1 : 0);
-    QVERIFY(view->isEnabled());
-    if (committed)
-        expected.move(0, 4);
-    else
-        QCOMPARE(h.files->read("vault.json"), before);
-    auto *model = window.findChild<AccountModel *>();
-    compareEntries({model->entry(0)}, {expected[0]});
+    h.keys->failRemove = committed;
+    drag(w, 0, point(w, 4, .9f));
+    h.wait(w);
+    AERIS_EQ(h.failures, 1);
+    AERIS_EQ(h.saved, int(committed));
+    AERIS_CHECK(w.view().states.enabled);
     h.files->failWrite.clear();
     h.keys->failWrite = h.keys->failRemove = false;
-    compareEntries(h.factory()()->load().entries, expected);
     if (!committed) {
-        beginDrag(*view, 0, end);
-        release(*view, end);
-        QTRY_COMPARE(saved.count(), 1);
-        expected.move(0, 4);
-        compareEntries(h.factory()()->load().entries, expected);
+        AERIS_EQ(h.files->read("vault.json"), before);
+        h.verify(w, expected);
+        drag(w, 0, point(w, 4, .9f));
+        h.wait(w);
     }
+    AERIS_EQ(h.saved, 1);
+    std::rotate(expected.begin(), expected.begin() + 1, expected.end());
+    h.verify(w, expected);
 }
-void OrderTest::pendingSave() {
+
+AERIS_TEST(saveFailure) {
+    for (auto failure : {"vault.json", "transaction.json", "keyring", "cleanup"})
+        saveFailure(failure);
+}
+
+void whileSaving(Window &w) {
+    AERIS_CHECK(w.view().states.enabled);
+    AERIS_CHECK(w.root().find("searchAccounts")->states.enabled);
+    auto at = point(w, 0);
+    button(w, at, true);
+    button(w, at, false);
+    AERIS_CHECK(w.view().copyFeedbackActive() && w.clipboard().owns());
+    AERIS_CHECK(w.statusText().starts_with("Saving account order"));
+    int moves = 0;
+    auto connection = w.view().moveRequested.connect([&](int, int) { ++moves; });
+    drag(w, 1, point(w, 4, .9f));
+    AERIS_EQ(moves, 0);
+    w.setSearchText("GitHub");
+    AERIS_EQ(w.model().visibleCount(), 1);
+    w.close();
+    AERIS_CHECK(!w.isClosed());
+    AERIS_EQ(w.statusText(), "Finishing save before closing…");
+    AERIS_CHECK(w.nativeWindow().clipboardText().empty());
+}
+
+AERIS_TEST(pendingSave) {
     Harness h;
     auto expected = accounts();
-    h.factory()()->replace(expected);
-    Window window(h.factory());
-    openWindow(window, 0);
-    auto *view = window.findChild<AccountView *>();
-    auto *search = window.findChild<QLineEdit *>("searchAccounts");
-    QSignalSpy saved(&window, &Window::orderSaved);
-    h.keys->delayWrite = true;
-    // Always release the worker, including when an assertion fails.
-    auto unblock = qScopeGuard([&] { h.keys->proceed.release(); });
-    const auto end = dropPoint(*view, 4, true);
-    beginDrag(*view, 0, end);
-    release(*view, end);
-    QTRY_VERIFY(h.keys->entered.available() > 0);
-    QVERIFY(view->isEnabled());
-    QVERIFY(search->isEnabled());
-    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
-                      view->visualRect(view->model()->index(0, 0)).center());
-    QVERIFY(view->copyFeedbackActive());
-    QVERIFY(window.findChild<QLabel *>("importStatus")->text().contains("Saving account order"));
-    QSignalSpy moves(view, &AccountView::moveRequested);
-    beginDrag(*view, 1, end);
-    release(*view, end);
-    QCOMPARE(moves.count(), 0);
-    search->setText("GitHub");
-    QCOMPARE(view->model()->rowCount(), 1);
-    window.close();
-    QVERIFY(window.isVisible()); // Closing must keep the event loop servicing the save.
-    h.keys->proceed.release();
-    unblock.dismiss();
-    QTRY_COMPARE(saved.count(), 1);
-    QTRY_VERIFY(!window.isVisible());
-    expected.move(0, 4);
-    compareEntries(h.factory()()->load().entries, expected);
+    h.store->replace(expected);
+    auto w = h.window();
+    h.open(w);
+    h.keys->delay = true;
+    {
+        struct Unblock {
+            OrderKeys &keys;
+            ~Unblock() {
+                keys.proceed.release();
+            }
+        } unblock{*h.keys};
+        drag(w, 0, point(w, 4, .9f));
+        AERIS_CHECK(h.keys->entered.try_acquire_for(5s));
+        whileSaving(w);
+    }
+    h.wait(w);
+    AERIS_EQ(h.saved, 1);
+    AERIS_CHECK(w.isClosed());
+    std::rotate(expected.begin(), expected.begin() + 1, expected.end());
+    h.verify(w, expected);
 }
-void OrderTest::autoscroll() {
+
+AERIS_TEST(autoscroll) {
+    Harness h;
     Entries entries;
     for (int i = 0; i < 100; ++i)
-        entries.append(std::make_shared<Entry>("Account", QString::number(i), "synthetic"));
-    AccountModel model;
-    model.replace(entries);
-    AccountView view;
-    view.setModel(&model);
-    view.resize(700, 250);
-    view.show();
-    QTest::qWait(30);
-    const auto bottom = QPoint(200, view.viewport()->height() - 2);
-    beginDrag(view, 0, bottom);
-    QTRY_VERIFY(view.verticalScrollBar()->value() > 0);
-    const QPoint top(200, 2);
-    QMouseEvent move(QEvent::MouseMove, top, view.viewport()->mapToGlobal(top), Qt::NoButton, Qt::LeftButton,
-                     Qt::NoModifier);
-    QApplication::sendEvent(view.viewport(), &move);
-    QTRY_COMPARE(view.verticalScrollBar()->value(), 0);
-    QTest::keyClick(&view, Qt::Key_Escape);
-    release(view, bottom);
-    const int stopped = view.verticalScrollBar()->value();
-    QTest::qWait(100);
-    QCOMPARE(view.verticalScrollBar()->value(), stopped);
+        entries.push_back(std::make_shared<Entry>("Account", std::to_string(i), toBytes("synthetic")));
+    h.store->replace(entries);
+    auto w = h.window();
+    h.open(w);
+    auto box = w.view().bounds;
+    Vec2 bottom{200, box.bottom() - 2};
+    button(w, point(w, 0), true);
+    motion(w, bottom);
+    h.loop.advance(40ms);
+    h.loop.runOnce();
+    AERIS_CHECK(w.view().offset() > 0);
+    motion(w, {200, box.y + 2});
+    h.loop.advance(40ms);
+    h.loop.runOnce();
+    AERIS_EQ(w.view().offset(), 0.f);
+    motion(w, bottom);
+    nw::KeyEvent escape;
+    escape.key = nw::Key::Escape;
+    escape.pressed = true;
+    w.uiContext().dispatch(w.root(), escape);
+    h.loop.advance(100ms);
+    h.loop.runOnce();
+    button(w, bottom, false);
+    AERIS_EQ(w.view().offset(), 0.f);
+    AERIS_CHECK(!w.isBusy());
 }
-QTEST_MAIN(OrderTest)
-#include "test_order.moc"
+} // namespace
+AERIS_MAIN()

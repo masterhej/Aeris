@@ -175,6 +175,7 @@ endif()
 add_library(aeris_ui STATIC
   src/ui/window.cpp
   src/ui/window_appearance.cpp
+  src/ui/window_dialogs.cpp
   src/ui/window_order.cpp
   "${AERIS_ASSETS_CPP}"
 )
@@ -184,6 +185,9 @@ target_link_libraries(aeris_ui PUBLIC aeris_ui_core aeris_import aeris_storage N
 # Main desktop executable
 add_executable(aeris WIN32 MACOSX_BUNDLE src/main.cpp)
 target_link_libraries(aeris PRIVATE aeris_ui)
+if(MSVC)
+  target_link_options(aeris PRIVATE /ENTRY:mainCRTStartup)
+endif()
 set_target_properties(aeris PROPERTIES
   MACOSX_BUNDLE_GUI_IDENTIFIER com.cyberfracture.aeris
   MACOSX_BUNDLE_BUNDLE_NAME Aeris
@@ -216,6 +220,9 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  if(EXISTS "${NUSKI_SOURCE_DIR}/tests/fixtures/test_sans.ttf")
+    configure_file("${NUSKI_SOURCE_DIR}/tests/fixtures/test_sans.ttf" test_sans.ttf COPYONLY)
+  endif()
   set(AERIS_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures" CACHE PATH "Path to synthetic test fixtures")
 
   add_executable(test_core tests/test_core.cpp)
@@ -259,6 +266,12 @@ if(BUILD_TESTING)
     add_test(NAME ${suite} COMMAND test_${suite})
     set_tests_properties(${suite} PROPERTIES TIMEOUT 60 ENVIRONMENT "AERIS_BRANDS_PAK=${AERIS_BRANDS_PAK}")
   endforeach()
+  if(AERIS_SANITIZERS OR AERIS_FUZZ)
+    set_tests_properties(ui PROPERTIES TIMEOUT 180)
+    if(TARGET test_ui_core)
+      set_tests_properties(ui_core PROPERTIES TIMEOUT 120)
+    endif()
+  endif()
 endif()
 
 if(AERIS_FUZZ)

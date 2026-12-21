@@ -54,7 +54,7 @@ if(NOT Nuski_FOUND)
     include(FetchContent)
     FetchContent_Declare(Nuski
       GIT_REPOSITORY https://github.com/cyberfracture/nuski.git
-      GIT_TAG 40263c7435b1538366bcf589372657a565652a06 # v0.1.0 + macOS 13 charconv fix
+      GIT_TAG 64dff750aa1cbb823f0f6cfb69da914afec91b78 # v0.1.0 + macOS 13 charconv & JsonObjectBox fixes
     )
     FetchContent_MakeAvailable(Nuski)
   endif()

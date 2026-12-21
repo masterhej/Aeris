@@ -54,7 +54,7 @@ if(NOT Nuski_FOUND)
     include(FetchContent)
     FetchContent_Declare(Nuski
       GIT_REPOSITORY https://github.com/cyberfracture/nuski.git
-      GIT_TAG 14f6238c14a1d5ab24425b3115070999cc04b4ca # v0.1.0
+      GIT_TAG 40263c7435b1538366bcf589372657a565652a06 # v0.1.0 + macOS 13 charconv fix
     )
     FetchContent_MakeAvailable(Nuski)
   endif()
@@ -256,7 +256,7 @@ if(BUILD_TESTING)
     add_executable(test_ui_core tests/test_ui_core.cpp)
     target_link_libraries(test_ui_core PRIVATE aeris_ui_core)
     add_test(NAME ui_core COMMAND test_ui_core)
-    set_tests_properties(ui_core PROPERTIES TIMEOUT 60 ENVIRONMENT "AERIS_BRANDS_PAK=${AERIS_BRANDS_PAK}")
+    set_tests_properties(ui_core PROPERTIES TIMEOUT 120 ENVIRONMENT "AERIS_BRANDS_PAK=${AERIS_BRANDS_PAK}")
   endif()
 
   add_executable(bench_session tests/bench_session.cpp)

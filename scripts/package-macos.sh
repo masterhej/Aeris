@@ -58,30 +58,45 @@ def list_rpaths(binary: Path) -> list[str]:
     return found
 
 
-def ensure_rpath(binary: Path, value: str) -> None:
-    if value not in list_rpaths(binary):
-        subprocess.run(['install_name_tool', '-add_rpath', value, str(binary)], check=True)
+def sanitize_rpaths(binary: Path, required: list[str]) -> None:
+    for rpath in list_rpaths(binary):
+        if not rpath.startswith('@'):
+            subprocess.run(['install_name_tool', '-delete_rpath', rpath, str(binary)], check=True)
+    current = list_rpaths(binary)
+    for value in required:
+        if value not in current:
+            subprocess.run(['install_name_tool', '-add_rpath', value, str(binary)], check=True)
+            current.append(value)
 
 
 def resolve_dep(dep: str, loader: Path) -> Path | None:
+    name = Path(dep).name
     if dep.startswith('@rpath/'):
         rel = dep[len('@rpath/'):]
-        for base in (frameworks, vcpkg_lib, loader.parent):
-            cand = base / rel
+        for cand in (frameworks / rel, vcpkg_lib / rel, loader.parent / rel, vcpkg_lib / name):
             if cand.exists():
                 return cand
         return None
     if dep.startswith('@loader_path/'):
-        cand = loader.parent / dep[len('@loader_path/'):]
-        return cand if cand.exists() else None
+        rel = dep[len('@loader_path/'):]
+        for cand in (loader.parent / rel, frameworks / name, vcpkg_lib / name):
+            if cand.exists():
+                return cand
+        return None
     if dep.startswith('@executable_path/'):
-        cand = executable.parent / dep[len('@executable_path/'):]
-        return cand if cand.exists() else None
+        rel = dep[len('@executable_path/'):]
+        for cand in (executable.parent / rel, frameworks / name, vcpkg_lib / name):
+            if cand.exists():
+                return cand
+        return None
     cand = Path(dep)
-    return cand if cand.exists() else None
+    if cand.exists():
+        return cand
+    vcpkg_cand = vcpkg_lib / name
+    return vcpkg_cand if vcpkg_cand.exists() else None
 
 
-ensure_rpath(executable, '@executable_path/../Frameworks')
+sanitize_rpaths(executable, ['@executable_path/../Frameworks'])
 
 queue: deque[Path] = deque([executable])
 visited: set[Path] = set()
@@ -109,6 +124,7 @@ while queue:
             shutil.copy2(src.resolve(), dst)
             dst.chmod(0o755)
             subprocess.run(['install_name_tool', '-id', f'@rpath/{dst_name}', str(dst)], check=True)
+            sanitize_rpaths(dst, ['@loader_path'])
         if dep != f'@rpath/{dst_name}':
             subprocess.run(['install_name_tool', '-change', dep, f'@rpath/{dst_name}', str(binary)], check=True)
         if dst not in visited:

@@ -169,6 +169,8 @@ RectF AccountView::rowRect(int row) const {
 }
 
 void AccountView::scrollToRow(int row) {
+    if (bounds.empty())
+        return;
     auto r = rowRect(row);
     if (r.empty())
         return;

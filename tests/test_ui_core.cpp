@@ -336,11 +336,12 @@ AERIS_TEST(filtered_moves) {
 }
 
 static nuski::gfx::FontFace face() {
-    auto font = nuski::gfx::defaultSystemFont();
-    AERIS_CHECK(font);
-    auto result = nuski::gfx::FontFace::loadFile(font->path, font->face_index);
-    AERIS_CHECK(result);
-    return *result;
+    if (auto font = nuski::gfx::defaultSystemFont())
+        if (auto result = nuski::gfx::FontFace::loadFile(font->path, font->face_index))
+            return *result;
+    auto fallback = nuski::gfx::FontFace::loadFile(aeris::paths::executableDir() / "test_sans.ttf");
+    AERIS_CHECK(fallback);
+    return *fallback;
 }
 
 struct Scene {

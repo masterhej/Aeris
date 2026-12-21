@@ -9,23 +9,25 @@ Aeris is a native, offline viewer for phone authenticator exports. Your phone re
 | macOS 13 or newer (Intel and Apple silicon) | `aeris_macos_universal.dmg` |
 | Linux x86-64 · Ubuntu 24.04 or compatible newer systems | `aeris_linux_amd64.AppImage` |
 | Linux ARM64 · Ubuntu 24.04 or compatible newer systems | `aeris_linux_arm64.AppImage` |
-| Artix / Arch Linux x86-64 | `aeris-1.0.5-1-x86_64.pkg.tar.zst` |
+| Artix / Arch Linux x86-64 | `aeris-1.1.0-1-x86_64.pkg.tar.zst` |
 
 Windows and Mac packages have no publisher signature; the Mac app is not notarized.
 
-## Changes since v1.0.4
+## Changes since v1.0.5
 
-- Removed the `protobuf` and `abseil-cpp` dependencies completely by replacing `libprotobuf-lite` / `protoc` with a self-contained C++20 wire decoder (`src/import/migration.cpp`) for Google Authenticator `otpauth-migration://` exports, with unit tests covering negative 10-byte varint batch IDs, unknown wire fields, UTF-8 validation, and malformed/adversarial payloads.
-- The Artix / Arch pacman package no longer depends on or pins `protobuf` or `abseil-cpp`, so rolling `protobuf` / `abseil-cpp` upgrades no longer break or block Aeris.
-- Rebuilt all desktop packages locally through BuildLab without GitHub Actions.
+- Migrated the entire desktop application from Qt 6 Widgets and QtKeychain to pure C++20 and the **Nuski** (`v0.1.0`) native UI framework (`Nuski::core`, `Nuski::gfx`, `Nuski::window`, `Nuski::gpu`, `Nuski::ui`, `Nuski::desktop`, `Nuski::agent`) — zero Qt or QtKeychain dependencies remain.
+- Built in native OS keyring and preference storage directly (Linux Secret Service and KWallet over D-Bus with existing vault/keychain wire compatibility, macOS `Security.framework` / `CFPreferences`, Windows Credential Manager / Registry).
+- Replaced Qt resource bundles with a deterministic uncompressed `brands.pak` archive read via `libzip`, plus native Linux `xdg-desktop-portal` file dialogs and ownership-safe secure clipboard wiping.
+- Updated Aeris's license to **GPL-3.0-only** alongside Nuski and refreshed third-party notices and SPDX SBOM generation.
+- Polished focus modality, framed modal dialogs, keyboard navigation, and About dialog formatting.
 
 ## Installation
 
 - **Windows:** run the installer, or extract the portable ZIP and open `bin/aeris.exe`.
 - **Mac:** open the DMG and drag Aeris to Applications.
 - **Linux AppImage:** `chmod +x aeris_linux_*.AppImage`, then launch it. Without FUSE, use `APPIMAGE_EXTRACT_AND_RUN=1`. A working system keyring is required.
-- **Artix / Arch:** `sudo pacman -U ./aeris-1.0.5-1-x86_64.pkg.tar.zst`. Pacman fetches runtime dependencies from the standard repositories. Keep the system fully updated.
+- **Artix / Arch:** `sudo pacman -U ./aeris-1.1.0-1-x86_64.pkg.tar.zst`. Pacman fetches runtime dependencies from the standard repositories. Keep the system fully updated.
 
 Every import replaces the whole Aeris collection after review. Source exports remain untouched. Use **Delete all…** before uninstalling if you want to remove saved accounts and credentials.
 
-Application code is MIT licensed. Bundled service artwork and the demo soundtrack retain their separate licenses; see the source archive's third-party notices.
+Application code is GPL-3.0-only licensed. Bundled runtime dependencies, service artwork, and the demo soundtrack retain their separate licenses; see `THIRD_PARTY_NOTICES.md` and `licenses/`.

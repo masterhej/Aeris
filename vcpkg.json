@@ -1,6 +1,6 @@
 {
   "name": "aeris",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "builtin-baseline": "1b8684647ee9b939927db3af292056024fdf68f9",
   "dependencies": ["openssl", "libsodium", "libzip", "nu-book-zxing-cpp"]
 }

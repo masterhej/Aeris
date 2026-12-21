@@ -93,6 +93,32 @@ TextSpan link(std::string label, const char *url) {
     return span;
 }
 
+TextSpan separator() {
+    TextSpan span;
+    span.text = "  ·  ";
+    return span;
+}
+
+std::string aboutLicenseText() {
+    return "Aeris is free software licensed under the GNU General Public License v3.0 only "
+           "(GPL-3.0-only). You may redistribute and/or modify it under the terms of the GPL, "
+           "version 3 only.\n\n"
+           "This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; "
+           "without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n"
+           "Full license: LICENSE or https://www.gnu.org/licenses/gpl-3.0.html";
+}
+
+std::string aboutDependenciesText() {
+    return "Runtime dependencies:\n"
+           "• Nuski — GPL-3.0-only OR LicenseRef-Nuski-Commercial (Unicode-3.0)\n"
+           "• OpenSSL 3 — Apache-2.0\n"
+           "• libsodium — ISC\n"
+           "• libzip — BSD-3-Clause\n"
+           "• ZXing-C++ — Apache-2.0\n\n"
+           "Logos: selfh.st/icons (CC-BY-4.0) and 2FA Directory / vendor marks.\n"
+           "Full notices and SBOMs: licenses/ and THIRD_PARTY_NOTICES.md.";
+}
+
 void aboutHeader(FlexBox &body) {
     auto &row = body.emplace<FlexBox>(Direction::Row, 16);
     row.align = Align::Center;
@@ -106,9 +132,9 @@ void aboutHeader(FlexBox &body) {
     info.emplace<Label>("Aeris " AERIS_VERSION, 20.f);
     info.emplace<Label>("CYBER FRACTURE\n© 2026 Aleksandr Oreshkin").wordWrap = true;
     info.emplace<RichText>(
-        std::vector<TextSpan>{link("Website   ", "https://cyberfracture.com"),
-                              link("Source   ", "https://github.com/Alex9001/Aeris"),
-                              link("Releases", "https://github.com/Alex9001/Aeris/releases")});
+        std::vector<TextSpan>{link("Website", "https://cyberfracture.com"), separator(),
+                              link("Source", "https://github.com/masterhej/Aeris"), separator(),
+                              link("Releases", "https://github.com/masterhej/Aeris/releases")});
 }
 } // namespace
 
@@ -262,8 +288,8 @@ void Window::about() {
     tabs.addTab("dependencies", "Dependencies");
     auto &pages = dialog->body.emplace<StackBox>();
     pages.flexGrow = 1;
-    document(pages, "licenseText", std::string(assets::licenseText()), "GPL-3.0 license");
-    document(pages, "dependencyText", std::string(assets::thirdPartyNoticesText()), "Dependencies");
+    document(pages, "licenseText", aboutLicenseText(), "GPL-3.0 license");
+    document(pages, "dependencyText", aboutDependenciesText(), "Dependencies");
     tabs.keep(tabs.changed.connect([this, &pages, &tabs](const std::string &) {
         pages.active = tabs.currentIndex();
         window_->requestFrame();

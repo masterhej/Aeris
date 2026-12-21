@@ -10,6 +10,28 @@ namespace aeris {
 using namespace nuski::ui;
 using nuski::WeakRef;
 namespace {
+class FramedDialog final : public ModalDialog {
+    SizeF target_;
+
+  public:
+    FramedDialog(std::string title, SizeF target) : ModalDialog(std::move(title)), target_(target) {}
+
+    SizeF measure(float width, float height) override {
+        // The root overlay passes the window's logical dimensions on each resize.
+        constexpr float margin = 24;
+        preferred = {std::min(target_.width, std::max(1.f, width - 2 * margin)),
+                     std::min(target_.height, std::max(1.f, height - 2 * margin))};
+        if (target_.height > 0) {
+            const bool compact = preferred.height < 360;
+            body.insets.top = body.insets.bottom = compact ? 6 : 16;
+            body.gap = compact ? 6 : 8;
+            buttonBar.insets.top = compact ? 8 : 12;
+            buttonBar.insets.bottom = compact ? 8 : 14;
+        }
+        return ModalDialog::measure(width, height);
+    }
+};
+
 Button &buttons(ModalDialog &dialog, std::string caption, std::string id = {}) {
     auto &cancel = dialog.buttonBar.emplace<Button>("Cancel", ButtonVariant::Ghost);
     cancel.semanticId = dialog.semanticId + "/cancel";
@@ -26,7 +48,7 @@ void document(Widget &parent, std::string id, std::string text, std::string name
     edit.accessibleName = std::move(name);
     edit.readOnly = edit.wordWrap = true;
     edit.flexGrow = 1;
-    edit.minSize.height = 54;
+    edit.preferred.height = edit.minSize.height = 54;
 }
 
 class PasswordInput final : public LineEdit {
@@ -74,14 +96,15 @@ TextSpan link(std::string label, const char *url) {
 void aboutHeader(FlexBox &body) {
     auto &row = body.emplace<FlexBox>(Direction::Row, 16);
     row.align = Align::Center;
+    row.flexShrink = 0;
     auto &image = row.emplace<ImageView>("Aeris");
     image.preferred = {96, 96};
     if (auto icon = nuski::gfx::decodePng(assets::appIconPng()))
         image.setImage("aeris", std::move(*icon));
-    auto &info = row.emplace<FlexBox>(Direction::Column, 4);
+    auto &info = row.emplace<FlexBox>(Direction::Column, 2);
     info.flexGrow = 1;
     info.emplace<Label>("Aeris " AERIS_VERSION, 20.f);
-    info.emplace<Label>("CYBER FRACTURE\n\n© 2026 Aleksandr Oreshkin").wordWrap = true;
+    info.emplace<Label>("CYBER FRACTURE\n© 2026 Aleksandr Oreshkin").wordWrap = true;
     info.emplace<RichText>(
         std::vector<TextSpan>{link("Website   ", "https://cyberfracture.com"),
                               link("Source   ", "https://github.com/Alex9001/Aeris"),
@@ -137,6 +160,8 @@ void Window::backupFormat(std::string message, Paths paths, ImportOptions option
     dialog->semanticId = "backupFormatDialog";
     dialog->body.emplace<Label>(std::move(message)).wordWrap = true;
     auto &current = dialog->body.emplace<RadioButton>("andOTP current (PBKDF2)", "format", true);
+    current.semanticId = "backupFormatDialog/current";
+    dialog->initialFocus = WeakRef<Widget>(current);
     auto &legacy = dialog->body.emplace<RadioButton>("andOTP legacy (SHA-256)", "format");
     legacy.semanticId = "backupFormatDialog/legacy";
     buttons(*dialog, "OK");
@@ -156,6 +181,7 @@ void Window::password(Paths paths, ImportOptions options) {
     dialog->semanticId = "exportPasswordDialog";
     dialog->body.emplace<Label>("Password for this export:");
     auto &input = dialog->body.emplace<PasswordInput>();
+    dialog->initialFocus = WeakRef<Widget>(input);
     input.keep(input.enterPressed.connect([d = dialog.get()] { d->accept(); }));
     input.keep(input.escapePressed.connect([d = dialog.get()] { d->reject(); }));
     buttons(*dialog, "OK");
@@ -172,14 +198,13 @@ void Window::password(Paths paths, ImportOptions options) {
                 cancelImport();
         }));
     root_.push(std::move(dialog), ctx_);
-    ctx_.focus(&input);
     window_->requestFrame();
 }
 
 void Window::confirm(ImportResult result) {
-    auto dialog = std::make_unique<ModalDialog>("Replace collection");
+    const SizeF target{520, result.unsupported.empty() ? 0.f : 390.f};
+    auto dialog = std::make_unique<FramedDialog>("Replace collection", target);
     dialog->semanticId = "replacementReview";
-    dialog->preferred.width = 520;
     dialog->body
         .emplace<Label>(result.source + ": " + std::to_string(result.entries.size()) +
                         " supported accounts.\n\nReplace all " + std::to_string(model_.rowCount()) +
@@ -187,18 +212,17 @@ void Window::confirm(ImportResult result) {
         .wordWrap = true;
     std::string caption = "Replace";
     if (!result.unsupported.empty()) {
-        dialog->preferred.height = 390;
         document(dialog->body, "replacementExclusions", exclusions(result), "Excluded entries");
         caption += ", excluding " + std::to_string(result.unsupported.size());
     }
     auto &cancel = buttons(*dialog, caption, "confirmReplacement");
+    dialog->initialFocus = WeakRef<Widget>(cancel);
     dialog->keep(dialog->finished.connect([this, entries = std::move(result.entries)](bool ok) mutable {
         if (ok)
             return replace(std::move(entries));
         cancelImport();
     }));
     root_.push(std::move(dialog), ctx_);
-    ctx_.focus(&cancel);
     window_->requestFrame();
 }
 
@@ -212,6 +236,7 @@ void Window::deleteAll() {
                         "keys?\n\nYour source exports remain untouched.")
         .wordWrap = true;
     auto &cancel = buttons(*dialog, "Delete all", "confirmDeleteAll");
+    dialog->initialFocus = WeakRef<Widget>(cancel);
     dialog->keep(dialog->finished.connect([this](bool ok) {
         if (isClosed())
             return;
@@ -221,18 +246,17 @@ void Window::deleteAll() {
         window_->requestFrame();
     }));
     root_.push(std::move(dialog), ctx_);
-    ctx_.focus(&cancel);
     window_->requestFrame();
 }
 
 void Window::about() {
     if (busy_ || picking_ || root_.top())
         return;
-    auto dialog = std::make_unique<ModalDialog>("About Aeris");
+    auto dialog = std::make_unique<FramedDialog>("About Aeris", SizeF{580, 500});
     dialog->semanticId = "aboutDialog";
-    dialog->preferred = {580, 560};
     aboutHeader(dialog->body);
     auto &tabs = dialog->body.emplace<TabBar>();
+    tabs.flexShrink = 0;
     tabs.semanticId = "aboutTabs";
     tabs.addTab("license", "GPL-3.0 license");
     tabs.addTab("dependencies", "Dependencies");

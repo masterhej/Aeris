@@ -1,11 +1,3 @@
-#include <nuski/core/json.h>
-
-// Provide the names expected by helpers.h for Nuski versions with nested JSON types.
-namespace nuski::core {
-using JsonObject = JsonValue::Object;
-using JsonArray = JsonValue::Array;
-} // namespace nuski::core
-
 #include "core/utf8.h"
 #include "helpers.h"
 #include "migration.h"
@@ -25,20 +17,32 @@ namespace aeris::imports {
 namespace {
 using nuski::core::Url;
 
+struct ImageLimits {
+    unsigned maxDimension;
+    std::uint64_t maxPixels;
+
+    constexpr bool accepts(unsigned width, unsigned height) const {
+        return width && height && width <= maxDimension && height <= maxDimension &&
+               std::uint64_t(width) * height <= maxPixels;
+    }
+};
+
+constexpr ImageLimits pngLimits{32'768, 25'000'000};
+constexpr ImageLimits jpegLimits{16'384, 16'777'216};
+static_assert(pngLimits.accepts(5000, 5000) && !pngLimits.accepts(5001, 5001));
+static_assert(jpegLimits.accepts(4096, 4096) && !jpegLimits.accepts(4097, 4097));
+
 nuski::gfx::Image screenshot(ByteView data) {
-    // Nuski checks dimensions before allocating. Check the decoded RGBA layout
-    // again here before allocating the additional one-byte-per-pixel scan buffer.
     const auto magic = asStringView(data);
-    std::optional<nuski::gfx::Image> image;
-    if (magic.starts_with("\x89PNG"))
-        image = nuski::gfx::decodePng(data);
-    else if (magic.starts_with("\xff\xd8\xff"))
-        image = nuski::gfx::decodeJpeg(data);
-    else
-        throw Error("Only PNG/JPEG migration screenshots are supported.");
+    const bool png = magic.starts_with("\x89PNG");
+    require(png || magic.starts_with("\xff\xd8\xff"), "Only PNG/JPEG migration screenshots are supported.");
+    // Nuski checks PNG (25 MP) and JPEG (16 MP) before allocation. Recheck the
+    // decoded dimensions and RGBA layout before adding the grayscale scan buffer.
+    auto image = png ? nuski::gfx::decodePng(data) : nuski::gfx::decodeJpeg(data);
     require(image.has_value(), "Unable to decode image.");
+    const auto limits = png ? pngLimits : jpegLimits;
+    require(limits.accepts(image->width, image->height), "Invalid image dimensions.");
     const auto count = std::uint64_t(image->width) * image->height;
-    require(count && count <= 25'000'000, "Image exceeds the 25 megapixel limit.");
     require(image->pixels.size() == count * 4 && image->pixels.size() + count <= 128 * 1024 * 1024,
             "Unable to decode image.");
     return std::move(*image);

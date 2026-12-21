@@ -2,7 +2,7 @@
 
 The native interface is built in pure C++20 on the Nuski UI framework (`Nuski::ui`, `Nuski::window`, `Nuski::gpu`, `Nuski::desktop`); there is no Qt dependency. It uses slim controls, subtle focus outlines, explicit input/text colors, and a complete palette for each theme. Toolbar and interface glyphs are pure-SDF icons rendered by Nuski. TodoBench's local desktop implementation was reviewed as a behavior/design reference for coherent palettes, density choices and saved appearance. Aeris's implementation is independently written under GPL-3.0-only.
 
-The toolbar exposes three layouts immediately: List for a balanced view, Compact for more accounts, and Cards for a grid that adjusts to the window width. The same choices are in View → Layout, with Ctrl/Cmd+1–3 shortcuts. The account list is an `AccountView` derived from Nuski's `ScrollArea` with its own model; accounts do not allocate individual widgets. Each row shows a 60-step R8 countdown ring for the current code period.
+The toolbar offers List for a balanced view, Compact for more accounts, and Cards for a grid that adjusts to the window width. The View menu lists these layouts directly above the themes. Ctrl/Cmd+1, 2 and 3 select List, Compact and Cards respectively. The account list is an `AccountView` derived from Nuski's `ScrollArea` with its own model; accounts do not allocate individual widgets. Each row shows a 60-step R8 countdown ring for the current code period.
 
 Theme choices are System, Light, Dark, Midnight, Ocean, Forest, Violet, Rose and Paper — nine themes in total. Theme and layout persist between launches in the native platform preference store (`src/storage/prefs.cpp`: INI on Linux, CFPreferences on macOS, Win32 registry on Windows). The System theme follows live operating-system light/dark changes; named themes apply complete palettes. Search, menus, selection, buttons, dialogs and account surfaces receive matching foreground/background colors. Focus outlines remain visible for keyboard navigation.
 
@@ -57,14 +57,18 @@ Click any image to inspect its full-resolution original.
 
 ### Reproduce the captures
 
-Build the `test_ui` target, install `xvfb`, `xauth`, and `openbox` (including the
-Breeze-ob theme), then run:
+Build the `aeris` target and run the following command from the repository root.
+The arguments select the build directory and the PNG output directory.
 
 ```sh
 scripts/screenshots-linux.sh build-linux docs/screenshots
 ```
 
-The script starts an isolated X11 desktop at 2× scale. The capture harness uses
-an in-memory keyring, a temporary encrypted snapshot, and isolated preferences;
-it does not read the user's accounts or modify the running application. Window
-frames are captured directly from the desktop rather than added afterward.
+The script runs `aeris --capture-gallery` once and uses the build’s `brands.pak`
+when available. Aeris renders all nine scenes headlessly at 2× scale with synthetic
+accounts and a fixed clock. It leaves the vault and saved preferences untouched.
+No display server or window manager is required.
+
+The checked-in previews include Openbox decorations. The headless command
+writes only the application content (2000 × 1640 pixels for List and 2000 × 1320
+for Compact and Cards). It replaces matching PNGs in the output directory.

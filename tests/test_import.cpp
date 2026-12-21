@@ -1,11 +1,3 @@
-#include <nuski/core/json.h>
-
-// Provide the names expected by helpers.h for Nuski versions with nested JSON types.
-namespace nuski::core {
-using JsonObject = JsonValue::Object;
-using JsonArray = JsonValue::Array;
-} // namespace nuski::core
-
 #include "check.h"
 #include "core/otp.h"
 #include "import/helpers.h"
@@ -154,6 +146,27 @@ AERIS_TEST(unsupportedMigrationImage) {
         AERIS_EQ(e.kind(), ErrorKind::Invalid);
         AERIS_EQ(e.message(), "Only PNG/JPEG migration screenshots are supported.");
     }
+}
+
+static void expectImageRejection(Bytes header) {
+    try {
+        parseOne(std::move(header));
+        AERIS_FAIL("Expected oversized screenshot rejection");
+    } catch (const Error &e) {
+        AERIS_EQ(e.kind(), ErrorKind::Invalid);
+        AERIS_EQ(e.message(), "Unable to decode image.");
+    }
+}
+
+AERIS_TEST(oversizedJpeg) {
+    // SOI and a grayscale SOF0 frame declaring 4097 x 4097 pixels.
+    expectImageRejection(crypto::hex("ffd8ffc0000b081001100101011100"));
+}
+
+AERIS_TEST(oversizedPng) {
+    // PNG signature and a complete 5001 x 5001 RGBA IHDR, including its CRC.
+    expectImageRejection(crypto::hex("89504e470d0a1a0a0000000d49484452"
+                                     "0000138900001389080600000079063f50"));
 }
 
 static std::string wireVarint(std::uint64_t value) {

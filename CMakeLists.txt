@@ -54,7 +54,7 @@ if(NOT Nuski_FOUND)
     include(FetchContent)
     FetchContent_Declare(Nuski
       GIT_REPOSITORY https://github.com/cyberfracture/nuski.git
-      GIT_TAG 41b59b7
+      GIT_TAG 14f6238c14a1d5ab24425b3115070999cc04b4ca # v0.1.0
     )
     FetchContent_MakeAvailable(Nuski)
   endif()
@@ -220,9 +220,12 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  if(EXISTS "${NUSKI_SOURCE_DIR}/tests/fixtures/test_sans.ttf")
-    configure_file("${NUSKI_SOURCE_DIR}/tests/fixtures/test_sans.ttf" test_sans.ttf COPYONLY)
-  endif()
+  foreach(nuski_dir IN LISTS NUSKI_SOURCE_DIR nuski_SOURCE_DIR)
+    if(nuski_dir AND EXISTS "${nuski_dir}/tests/fixtures/test_sans.ttf")
+      configure_file("${nuski_dir}/tests/fixtures/test_sans.ttf" test_sans.ttf COPYONLY)
+      break()
+    endif()
+  endforeach()
   set(AERIS_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures" CACHE PATH "Path to synthetic test fixtures")
 
   add_executable(test_core tests/test_core.cpp)

@@ -28,7 +28,7 @@ Names containing unescaped CSV commas or newlines in a producer's malformed CSV 
 
 - 16 MiB per file/decrypted JSON document; 64 MiB combined input; 100 selected files/Google parts.
 - 10,000 entries, 1,024 characters per issuer/account, 1,024 decoded secret bytes, 8,192 characters per URI, 4,096 password bytes.
-- PNG/JPEG only, 25 megapixels, 128 MiB image allocation limit; no SVG/remote image loading. Images are decoded by Nuski's own PNG/JPEG decoders and QR codes are scanned with ZXing-C++.
+- Migration screenshots must be PNG or JPEG. PNG allows up to 25 megapixels (25,000,000 pixels) and 32,768 pixels per dimension. JPEG allows up to 16 megapixels (16,777,216 pixels) and 16,384 pixels per dimension. Nuski checks these limits before decoding. Aeris limits the decoded RGBA image and grayscale scan buffer to 128 MiB combined. ZXing-C++ scans the QR codes. Aeris does not load SVG or remote images.
 - ZIP (read with libzip): at most 64 members, 16 MiB per expanded member, 64 MiB total advertised expansion; no filesystem extraction or path traversal.
 - PBKDF2: 1–10,000,000 iterations. Scrypt: power-of-two N ≤1,048,576; r ≤32, p ≤16, N×r ≤2,097,152, N×r×p ≤8,388,608; eight Aegis slots maximum.
 - Argon2id: 8 KiB–1 GiB, 1–10 passes, memory×passes ≤4 GiB, one lane. This accepts Ente's 1 GiB/4-pass export setting; such imports have a substantially larger peak than normal operation.

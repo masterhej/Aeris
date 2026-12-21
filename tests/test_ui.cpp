@@ -204,6 +204,53 @@ AERIS_TEST(editMenuCopy) {
     AERIS_CHECK(w.nativeWindow().clipboardText().empty());
 }
 
+AERIS_TEST(searchKeyboardFocus) {
+    nuski::HeadlessEventLoop loop;
+    Window w(accounts(), loop, [] { return 59; });
+    Fixture::frame(w);
+    w.view().scrollToRow(w.model().visibleCount() - 1);
+    auto &search = widget<ui::LineEdit>(w, "searchAccounts");
+    click(w, search.bounds);
+    AERIS_EQ(w.uiContext().focused(), &search);
+    AERIS_CHECK(!w.uiContext().focusVisible());
+    key(w, nw::Key::Return);
+    AERIS_EQ(w.uiContext().focused(), &w.view());
+    AERIS_EQ(w.uiContext().lastFocusReason(), ui::FocusReason::Keyboard);
+    AERIS_CHECK(w.uiContext().focusVisible());
+    AERIS_EQ(w.view().currentRow(), 0);
+    AERIS_EQ(w.view().offset(), 0.f);
+}
+
+AERIS_TEST(themeKeyboardFocus) {
+    nuski::HeadlessEventLoop loop;
+    Window w(accounts(), loop, [] { return 59; });
+    w.setTheme("Ocean");
+    Fixture::frame(w);
+    for (auto id : {"layout.List", "layout.Compact", "layout.Cards", "themeButton"})
+        AERIS_EQ(widget<ui::Button>(w, id).focusCornerRadius, 7);
+    auto &button = widget<ui::Button>(w, "themeButton");
+    w.uiContext().focus(&button, ui::FocusReason::Keyboard);
+    key(w, nw::Key::Return);
+    Fixture::frame(w);
+    AERIS_EQ(w.uiContext().focused(), &widget<ui::PopupMenu>(w, "themeMenu"));
+    AERIS_CHECK(widget<ui::Button>(w, "themeMenu/Ocean").states.selected);
+    key(w, nw::Key::Down);
+    AERIS_CHECK(widget<ui::Button>(w, "themeMenu/Forest").states.selected);
+    key(w, nw::Key::Escape);
+    AERIS_CHECK(!w.root().top());
+    AERIS_EQ(w.theme(), "Ocean");
+    AERIS_EQ(w.uiContext().focused(), &button);
+    AERIS_EQ(w.uiContext().lastFocusReason(), ui::FocusReason::Restore);
+    AERIS_CHECK(w.uiContext().focusVisible());
+    key(w, nw::Key::Return);
+    Fixture::frame(w);
+    key(w, nw::Key::Up);
+    key(w, nw::Key::Return);
+    AERIS_CHECK(!w.root().top());
+    AERIS_EQ(w.theme(), "Midnight");
+    AERIS_EQ(w.uiContext().focused(), &button);
+}
+
 AERIS_TEST(liveTheme) {
     Fixture f;
     auto w = f.open();
@@ -218,6 +265,7 @@ AERIS_TEST(liveTheme) {
     clickButton(w, "themeButton");
     Fixture::frame(w);
     AERIS_EQ(w.root().top(), &widget<ui::PopupMenu>(w, "themeMenu"));
+    AERIS_CHECK(!widget<ui::Button>(w, "themeMenu/System").states.selected);
     clickButton(w, "themeMenu/Ocean");
     AERIS_CHECK(!w.root().top());
     AERIS_EQ(w.theme(), "Ocean");
@@ -312,6 +360,97 @@ AERIS_TEST(closeDuringParse) {
     f.settle(w);
     AERIS_CHECK(w.isClosed());
     AERIS_CHECK(!w.root().top());
+}
+
+void checkDialogFocus(Window &w, std::string_view dialogId, std::string_view targetId) {
+    auto &dialog = widget<ui::ModalDialog>(w, dialogId);
+    auto &target = widget<ui::Widget>(w, targetId);
+    AERIS_EQ(w.root().top(), &dialog);
+    AERIS_CHECK(dialog.initialFocus.invoke([&](ui::Widget &initial) { AERIS_EQ(&initial, &target); }));
+    AERIS_EQ(w.uiContext().focused(), &target);
+    AERIS_EQ(w.uiContext().lastFocusReason(), ui::FocusReason::OverlayOpen);
+}
+
+void checkRestored(Window &w, ui::Widget &previous) {
+    key(w, nw::Key::Escape);
+    AERIS_CHECK(!w.root().top());
+    AERIS_EQ(w.uiContext().focused(), &previous);
+    AERIS_EQ(w.uiContext().lastFocusReason(), ui::FocusReason::Restore);
+    AERIS_CHECK(w.uiContext().focusVisible());
+}
+
+AERIS_TEST(dialogFocus) {
+    Fixture f;
+    f.store->replace(accounts());
+    auto w = f.open();
+    f.load(w);
+    // The theme button stays enabled during asynchronous import parsing.
+    auto &previous = widget<ui::Button>(w, "themeButton");
+    w.uiContext().focus(&previous, ui::FocusReason::Keyboard);
+    w.dropFiles({FIXTURE_DIR "/andotp-current.bin"});
+    f.settle(w);
+    checkDialogFocus(w, "backupFormatDialog", "backupFormatDialog/current");
+    AERIS_CHECK(widget<ui::RadioButton>(w, "backupFormatDialog/current").states.checked);
+    checkRestored(w, previous);
+    w.dropFiles({FIXTURE_DIR "/aegis-encrypted.json"});
+    f.settle(w);
+    checkDialogFocus(w, "exportPasswordDialog", "exportPasswordInput");
+    checkRestored(w, previous);
+    w.dropFiles({FIXTURE_DIR "/unsupported.json"});
+    f.settle(w);
+    checkDialogFocus(w, "replacementReview", "replacementReview/cancel");
+    checkRestored(w, previous);
+    AERIS_CHECK(w.triggerAction("file.deleteAll"));
+    checkDialogFocus(w, "deleteAllDialog", "deleteAllDialog/cancel");
+    checkRestored(w, previous);
+    AERIS_EQ(w.model().rowCount(), 7);
+}
+
+void checkChildrenFit(const ui::Widget &parent) {
+    const auto outer = parent.bounds;
+    for (const auto &child : parent.children()) {
+        if (!child->visible)
+            continue;
+        const auto inner = child->bounds;
+        AERIS_CHECK(!inner.empty());
+        AERIS_CHECK(inner.x >= outer.x && inner.y >= outer.y);
+        AERIS_CHECK(inner.right() <= outer.right() + .01f);
+        AERIS_CHECK(inner.bottom() <= outer.bottom() + .01f);
+        checkChildrenFit(*child);
+    }
+}
+
+void checkDialogBounds(Window &w, std::string_view id, std::string_view documentId) {
+    auto &dialog = widget<ui::ModalDialog>(w, id);
+    auto &document = widget<ui::TextEdit>(w, documentId);
+    for (auto [width, height] : {std::pair{760u, 570u}, {480u, 360u}}) {
+        w.resize(width, height);
+        Fixture::frame(w);
+        const auto box = dialog.bounds;
+        AERIS_CHECK(box.x >= 24 && box.y >= 24);
+        AERIS_CHECK(box.right() <= width - 24 && box.bottom() <= height - 24);
+        AERIS_CHECK(dialog.preferred.height <= 500);
+        AERIS_CHECK(dialog.heading.bounds.bottom() <= dialog.body.bounds.y);
+        AERIS_CHECK(dialog.body.bounds.bottom() <= dialog.buttonBar.bounds.y);
+        AERIS_CHECK(document.visible && document.bounds.height >= 54);
+        checkChildrenFit(dialog);
+    }
+}
+
+AERIS_TEST(dialogLayout) {
+    Fixture f;
+    auto w = f.open();
+    f.load(w);
+    AERIS_CHECK(w.triggerAction("help.about"));
+    checkDialogBounds(w, "aboutDialog", "licenseText");
+    auto &tabs = widget<ui::TabBar>(w, "aboutTabs");
+    AERIS_CHECK(tabs.bounds.bottom() <= widget<ui::TextEdit>(w, "licenseText").bounds.y);
+    tabs.select(1);
+    checkDialogBounds(w, "aboutDialog", "dependencyText");
+    key(w, nw::Key::Escape);
+    w.dropFiles({FIXTURE_DIR "/unsupported.json"});
+    f.settle(w);
+    checkDialogBounds(w, "replacementReview", "replacementExclusions");
 }
 
 void review(Fixture &f, Window &w, bool accept) {

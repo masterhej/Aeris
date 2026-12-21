@@ -484,6 +484,60 @@ AERIS_TEST(reduced_motion_feedback) {
     AERIS_CHECK(!s.view.copyFeedbackActive());
 }
 
+static void checkFocusOutline(Scene &s, nuski::gfx::RectF expected = {}) {
+    s.ctx.theme.focusRing = {17, 93, 151};
+    s.frame();
+    int outlines = 0;
+    for (const auto &prim : s.list.prims()) {
+        if (prim.kind != std::uint8_t(nuski::gfx::PrimKind::RoundedRect) ||
+            prim.aux_rgba != s.ctx.theme.focusRing.rgba8())
+            continue;
+        ++outlines;
+        AERIS_CHECK(prim.x0 > expected.x && prim.x1 < expected.right());
+        AERIS_CHECK(prim.y0 > expected.y && prim.y1 < expected.bottom());
+    }
+    AERIS_EQ(outlines, expected.empty() ? 0 : 1);
+}
+
+AERIS_TEST(account_focus_modality) {
+    using nuski::ui::FocusReason;
+    using nuski::window::Key;
+    Scene s;
+    AERIS_EQ(s.view.focusVisual, nuski::ui::FocusVisual::Custom);
+    s.ctx.focus(&s.view, FocusReason::Keyboard);
+    AERIS_EQ(s.view.currentRow(), -1);
+    checkFocusOutline(s, s.view.bounds);
+    s.button(true, 25, 24);
+    s.button(false, 25, 24);
+    AERIS_CHECK(s.view.states.focused && !s.ctx.focusVisible());
+    AERIS_EQ(s.selection, 0);
+    checkFocusOutline(s);
+    s.key(Key::Down);
+    AERIS_CHECK(s.ctx.focusVisible());
+    AERIS_EQ(s.selection, 1);
+    checkFocusOutline(s, s.view.rowRect(1));
+    s.ctx.focus(nullptr);
+    checkFocusOutline(s);
+    s.model.replace({});
+    s.ctx.focus(&s.view, FocusReason::Keyboard);
+    checkFocusOutline(s, s.view.bounds);
+}
+
+AERIS_TEST(account_navigation_modality) {
+    using nuski::window::Key;
+    Scene s;
+    for (auto key :
+         {Key::Up, Key::Down, Key::Left, Key::Right, Key::Home, Key::End, Key::PageUp, Key::PageDown}) {
+        s.ctx.focus(&s.view, nuski::ui::FocusReason::Pointer);
+        s.view.setCurrentRow(1);
+        s.key(key);
+        AERIS_CHECK(s.ctx.focusVisible());
+    }
+    s.ctx.setFocusVisible(false);
+    s.key(Key::Up, nuski::window::ModCtrl);
+    AERIS_CHECK(!s.ctx.focusVisible());
+}
+
 AERIS_TEST(keyboard_navigation) {
     using nuski::window::Key;
     Scene s;

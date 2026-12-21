@@ -148,7 +148,7 @@ void AccountView::paintRow(Painter &p, UiContext &ctx, int row) const {
     const auto &t = ctx.theme;
     const auto bg = rowBackground(t, layout_, row == current_, hovered && row == hover_);
     ctx.fill(p, g.panel, bg, 8);
-    if (row == current_ && states.focused)
+    if (row == current_ && states.focused && ctx.focusVisible())
         ctx.outline(p, inset(g.panel, 1, 1), t.focusRing, 7);
     auto ink = aeris::readableText(t.text, bg);
     auto muted = aeris::readableText(t.textSecondary, bg);
@@ -189,9 +189,10 @@ void AccountView::paintInsertion(Painter &p, UiContext &ctx) const {
 }
 
 void AccountView::paint(Painter &p, UiContext &ctx) {
-    if (!model_.visibleCount() || bounds.empty())
+    if (bounds.empty())
         return;
-    registerMono(ctx);
+    if (model_.visibleCount())
+        registerMono(ctx);
     const int cols = columns();
     const int first = int(offset() / rowHeight()) * cols;
     const int last =
@@ -200,5 +201,7 @@ void AccountView::paint(Painter &p, UiContext &ctx) {
         paintRow(p, ctx, row);
     if (dragging_ && insertion_ >= 0)
         paintInsertion(p, ctx);
+    if (current_ < 0 && states.focused && ctx.focusVisible())
+        ctx.outline(p, inset(bounds, 1, 1), ctx.theme.focusRing, 7);
 }
 } // namespace aeris

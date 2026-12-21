@@ -1,11 +1,3 @@
-#include <nuski/core/json.h>
-
-// Provide the names expected by helpers.h for Nuski versions with nested JSON types.
-namespace nuski::core {
-using JsonObject = JsonValue::Object;
-using JsonArray = JsonValue::Array;
-} // namespace nuski::core
-
 #include "helpers.h"
 #include <algorithm>
 #include <zip.h>

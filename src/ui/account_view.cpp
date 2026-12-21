@@ -1,6 +1,7 @@
 #include "account_view.h"
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace aeris {
 using namespace nuski::ui;
@@ -12,6 +13,7 @@ AccountView::AccountView(AccountModel &model) : model_(model) {
     role = SemanticRole::List;
     sensitiveData = true;
     states.focusable = true;
+    focusVisual = FocusVisual::Custom;
     overlayScrollbar = true;
     flexGrow = 1;
     keep(model_.changed.connect([this] { modelChanged(); }));
@@ -308,7 +310,7 @@ bool AccountView::onPointer(const PointerButtonEvent &e, UiContext &ctx) {
     return true;
 }
 
-static int navigation(Key key, int row, int cols, int count) {
+static std::optional<int> navigation(Key key, int row, int cols, int count) {
     switch (key) {
     case Key::Home:
         return 0;
@@ -322,30 +324,37 @@ static int navigation(Key key, int row, int cols, int count) {
         return row - cols;
     case Key::Down:
         return row < 0 ? 0 : row + cols;
-    default:
+    case Key::PageUp:
+    case Key::PageDown:
+        // Leave page scrolling to ScrollArea.
         return -1;
+    default:
+        return {};
     }
 }
 
 bool AccountView::onKey(const KeyEvent &e, UiContext &ctx) {
     if (!e.pressed || e.mods)
         return false;
-    if (e.key == Key::Escape && pressed_ >= 0) {
+    if (pressed_ >= 0) {
+        if (e.key != Key::Escape)
+            return false;
         onCancel();
         return true;
     }
-    if (pressed_ >= 0)
-        return false;
     // Nuski maps both Enter keys to Return.
     if (e.key == Key::Return && current_ >= 0) {
         activated.emit(current_);
         return true;
     }
-    int next = navigation(e.key, current_, columns(), model_.visibleCount());
-    if (next < 0 || next >= model_.visibleCount())
+    const auto next = navigation(e.key, current_, columns(), model_.visibleCount());
+    if (!next)
+        return false;
+    ctx.setFocusVisible(true);
+    if (*next < 0 || *next >= model_.visibleCount())
         return ScrollArea::onKey(e, ctx);
-    scrollToRow(next);
-    setCurrentRow(next);
+    scrollToRow(*next);
+    setCurrentRow(*next);
     return true;
 }
 

@@ -11,7 +11,9 @@ The first public release is built locally. Its verified binary targets are **Lin
 | macOS Intel + Apple silicon | One universal DMG | Native tests per slice; merge/audit every Mach-O; launch both slices and app from mounted DMG |
 | Artix x86-64 | Native `.pkg.tar.zst` and source PKGBUILD | Clean standard-repository build, installation, upgrade/removal, X11/Wayland and KWallet checks |
 
-Linux release baseline is Ubuntu 24.04; Nuski's XCB and Wayland backends are compiled directly into the application, so no platform plugin deployment is needed. AppImages do not bundle the platform keyring daemon; Aeris talks to the desktop's existing Secret Service/KWallet over D-Bus via `nuski::core::dbus`. Windows, macOS, and local Linux AppImage builds use pinned vcpkg dependencies (`zxing-cpp 3.2.1`, `openssl 3.5.10`, `libsodium 1.0.22`, `libzip 1.11.4`) plus the pinned Nuski framework revision (supplied through `NUSKI_SOURCE_DIR`, a sibling `../nuski` checkout, an installed `Nuski` package, or the pinned FetchContent reference in `CMakeLists.txt`); there is no Qt or QtKeychain dependency anywhere in the build. Google Authenticator migration payloads are decoded by Aeris's built-in C++20 wire decoder with no Protobuf/Abseil dependency. On macOS, each native bundle is assembled before merging, with all non-system dylibs required to resolve inside the bundle. Ad-hoc signatures are applied for Apple silicon execution; packages have no publisher signing certificate or notarization.
+Linux release baseline is Ubuntu 24.04; Nuski's XCB and Wayland backends are compiled directly into the application, so no platform plugin deployment is needed. AppImages do not bundle the platform keyring daemon; Aeris talks to the desktop's existing Secret Service/KWallet over D-Bus via `nuski::core::dbus`. Windows, macOS, and local Linux AppImage builds use pinned vcpkg dependencies (`zxing-cpp 3.2.1`, `openssl 3.5.10`, `libsodium 1.0.22`, `libzip 1.11.4`). Aeris has no Qt or QtKeychain dependency. Google Authenticator migration payloads are decoded by Aeris's built-in C++20 wire decoder with no Protobuf/Abseil dependency. On macOS, each native bundle is assembled before merging, with all non-system dylibs required to resolve inside the bundle. Ad-hoc signatures are applied for Apple silicon execution; packages have no publisher signing certificate or notarization.
+
+CMake looks for an installed Nuski SDK first, then an explicit `NUSKI_SOURCE_DIR`, then a sibling `../nuski` checkout if no path was supplied. Only the FetchContent fallback pins Nuski v0.1.0 to commit `14f6238c14a1d5ab24425b3115070999cc04b4ca`. Before packaging a release, verify the resolved checkout’s commit or the installed SDK’s build provenance against that revision. The version string alone cannot confirm the commit.
 
 Actions are pinned by commit. vcpkg's baseline is pinned in `vcpkg.json`. linuxdeploy's continuous artifacts are accepted only with the pinned SHA-256; if upstream replaces them, the workflow intentionally fails until hashes are reviewed. Apt dependencies follow Ubuntu security updates. Full binary reproducibility is not claimed.
 
@@ -19,7 +21,7 @@ Actions are pinned by commit. vcpkg's baseline is pinned in `vcpkg.json`. linuxd
 
 ### BuildLab Windows and macOS
 
-The local BuildLab at `/run/media/user/edat/VMs` provides verified native x64 builders.
+The local BuildLab provides verified native x64 builders.
 Run either platform independently, or both in sequence:
 
 ```sh

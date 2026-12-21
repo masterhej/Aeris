@@ -25,13 +25,14 @@ class GlyphButton final : public Button {
   public:
     GlyphButton(Glyph glyph, std::string name) : Button(std::move(name)), glyph_(glyph) {
         tooltip = accessibleName;
+        focusCornerRadius = 7;
         flexShrink = 0;
     }
     SizeF measure(float, float) override {
         return {glyph_ == Glyph::Palette ? 46 + textWidth("Theme") : 36.f, 34};
     }
     void paint(Painter &p, UiContext &ctx) override {
-        paintBackground(p, ctx, 7);
+        paintBackground(p, ctx, focusCornerRadius);
         auto ink = foreground(ctx);
         paintGlyph(p, ctx, {bounds.x + 9, bounds.y + (bounds.height - 18) / 2, 18, 18}, glyph_, ink);
         if (glyph_ == Glyph::Palette)
@@ -68,7 +69,8 @@ void Window::setupHeader(FlexBox &column) {
     search_->keep(search_->enterPressed.connect([this] {
         if (model_.visibleCount()) {
             list_->setCurrentRow(0);
-            ctx_.focus(list_);
+            list_->scrollToRow(0);
+            ctx_.focus(list_, FocusReason::Keyboard);
         }
     }));
     static_assert(std::size(layouts) == std::tuple_size_v<decltype(layoutButtons_)>);
@@ -132,8 +134,13 @@ void Window::themeMenu() {
         return;
     auto menu = std::make_unique<PopupMenu>();
     menu->semanticId = "themeMenu";
-    for (auto name : themeNames())
-        menu->addItem(std::string(name), std::string(name), true, name == theme_);
+    const auto names = themeNames();
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const bool active = names[i] == theme_;
+        menu->addItem(std::string(names[i]), std::string(names[i]), true, active);
+        if (active && ctx_.focusVisible())
+            menu->highlight(i);
+    }
     menu->keep(menu->triggered.connect([this](const std::string &name) { setTheme(name); }));
     root_.push(std::move(menu), ctx_, themeButton_->bounds);
     window_->requestFrame();

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -8,8 +9,48 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#if defined(__APPLE__) || defined(__GLIBC__)
+#include <csignal>
+#include <execinfo.h>
+#include <unistd.h>
+#endif
 
 namespace aeris::test {
+
+inline const char *&activeCaseName() noexcept {
+    static const char *name = "startup";
+    return name;
+}
+
+#if defined(__APPLE__) || defined(__GLIBC__)
+inline void writeStderr(const char *text) noexcept {
+    if (!text)
+        return;
+    const auto ignored = ::write(STDERR_FILENO, text, std::strlen(text));
+    (void)ignored;
+}
+
+inline void crashHandler(int sig) noexcept {
+    writeStderr("\n[CRASH] case=");
+    writeStderr(activeCaseName());
+    writeStderr("\n");
+    void *frames[64]{};
+    const int count = ::backtrace(frames, 64);
+    ::backtrace_symbols_fd(frames, count, STDERR_FILENO);
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+
+inline bool installCrashHandlers() noexcept {
+    std::signal(SIGSEGV, crashHandler);
+    std::signal(SIGBUS, crashHandler);
+    std::signal(SIGILL, crashHandler);
+    std::signal(SIGABRT, crashHandler);
+    return true;
+}
+
+inline const bool kCrashHandlersInstalled = installCrashHandlers();
+#endif
 
 struct Failure final : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -53,12 +94,15 @@ inline bool matchesFilter(std::string_view name, const std::vector<std::string> 
 }
 
 inline int runCase(const Case &testCase) {
+    activeCaseName() = testCase.name.c_str();
     try {
         testCase.fn();
-        std::cout << "[PASS] " << testCase.name << "\n";
+        activeCaseName() = "between-cases";
+        std::cout << "[PASS] " << testCase.name << std::endl;
         return 0;
     } catch (const std::exception &ex) {
-        std::cerr << "[FAIL] " << testCase.name << ": " << ex.what() << "\n";
+        activeCaseName() = "between-cases";
+        std::cerr << "[FAIL] " << testCase.name << ": " << ex.what() << std::endl;
         return 1;
     }
 }
